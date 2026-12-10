@@ -16,8 +16,6 @@ class EST_SecurityEngine
         try {
             wfScanEngine::startScan();
 
-            error_log('Start wfScanEngine::startScan');
-
             // Create start time if not exists
             $start_time = get_option('maintenance_time_start');
 

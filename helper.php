@@ -5,45 +5,51 @@
  */
 function est_get_schedule()
 {
-    $year = date('Y');
-    $today = date('Y-m-d');
     $options = get_option('maintenance_options', []);
-    $today = isset($options['test']) && !empty($options['test']) ? $options['test'] : $today;
+    $today = isset($options['test']) && !empty($options['test'])
+        ? $options['test']
+        : date('Y-m-d');
+
+    $year = date('Y', strtotime($today));
 
     $start = new DateTime("$year-01-01");
-    $end   = new DateTime("$year-12-31");
+    // FIX: end phải là 01/01 năm sau để bao gồm 31/12
+    $end   = new DateTime(($year + 1) . "-01-01");
 
     if ($start->format('N') != 4) {
         $start->modify('next thursday');
     }
 
-    $interval = new DateInterval('P1W');
-    $period   = new DatePeriod($start, $interval, $end);
+    // Bước 1: đếm số thứ 5 của từng tháng
+    $thursdaysPerMonth = [];
+    $period = new DatePeriod($start, new DateInterval('P1W'), $end);
+    foreach ($period as $date) {
+        $m = $date->format('Y-m');
+        $thursdaysPerMonth[$m] = ($thursdaysPerMonth[$m] ?? 0) + 1;
+    }
 
+    // Bước 2: gán type
     $result = [];
+    $seenPerMonth = [];
+    $period = new DatePeriod($start, new DateInterval('P1W'), $end);
 
     foreach ($period as $date) {
-        $current = clone $date;
-        $nextWeek = (clone $date)->modify('+7 days');
-        $type = 'weekly';
+        $current  = clone $date;
+        $monthKey = $current->format('Y-m');
 
-        if ($current->format('m') !== $nextWeek->format('m')) {
-            $type = 'monthly';
-        }
+        $seenPerMonth[$monthKey] = ($seenPerMonth[$monthKey] ?? 0) + 1;
+        $isLast = $seenPerMonth[$monthKey] === $thursdaysPerMonth[$monthKey];
 
         $result[$current->format('Y-m-d')] = [
-            'date' => $current->format('Y-m-d'),
-            'type' => $type,
-            'week' => $current->format('W'),
-            'month' => $current->format('m'),
+            'date'    => $current->format('Y-m-d'),
+            'type'    => $isLast ? 'monthly' : 'weekly',
+            'week'    => $current->format('W'),
+            'month'   => $current->format('m'),
+            'is_last' => $isLast,
         ];
     }
 
-    if (array_key_exists($today, $result)) {
-        return $result[$today];
-    }
-
-    return [];
+    return $result[$today] ?? [];
 }
 
 /**
@@ -172,8 +178,6 @@ function est_restore_backup($backup_id)
         ];
     }
 
-    error_log('>>> Start restore');
-
     $sql_file = null;
 
     // ===== EXTRACT SOURCE =====
@@ -212,8 +216,6 @@ function est_restore_backup($backup_id)
         }
     }
 
-    error_log('>>> Source restored');
-
     if (!$sql_file) {
 
         $zip->close();
@@ -235,8 +237,6 @@ function est_restore_backup($backup_id)
     );
 
     $zip->close();
-
-    error_log('>>> SQL extracted');
 
     // ===== RESTORE DATABASE =====
     $cmd = sprintf(
@@ -339,6 +339,101 @@ function est_send_test_mail($to, $subject, $message)
 }
 
 /**
+ * Report email to client
+ * Email report template 
+ * @author Long Huynh
+ */
+function est_report_mail($tasks)
+{
+    $options = get_option('maintenance_options', []);
+    $logs = get_option('maintenance_log');
+    $to = $options['mail_report'] ? $options['mail_report'] : "";
+    $mail_test = $options['mail_test'] ? $options['mail_test'] : "";
+    $language = $options['language'] ? $options['language'] : "en";
+
+    if (isset($logs['action']) && $logs['action'] === 'monthly') {
+
+        if (empty($to)) {
+            return false;
+        }
+
+        $subject = 'Website Maintenance Report - ' . current_time('M Y');
+        $headers = ['Content-Type: text/html; charset=UTF-8'];
+
+        ob_start();
+
+        if ($language == 'en') {
+            include plugin_dir_path(__FILE__) . '/templates/email-report.php';
+        } else {
+            include plugin_dir_path(__FILE__) . '/templates/email-report-vi.php';
+        }
+
+        $message = ob_get_clean();
+
+        $headers = ['Content-Type: text/html; charset=UTF-8'];
+        $subject .= " Site: " . home_url('/');
+
+        // Brevo API configuration
+        $api_key = $options['token'];
+
+        if (empty($api_key)) {
+            return false;
+        }
+
+        $body = [
+            'sender' => [
+                'name' => 'Maintenance Report',
+                'email' => 'services@enosta.com',
+            ],
+            'to' => [
+                [
+                    'email' => $to,
+                ],
+            ],
+            'subject' => 'Website Maintenance',
+            'htmlContent' => $message,
+        ];
+
+        if (!empty($mail_test)) {
+            $body['to'][] = [
+                'email' => $mail_test,
+            ];
+        }
+
+        // Call Brevo API
+        $response = wp_remote_post(
+            'https://api.brevo.com/v3/smtp/email',
+            [
+                'timeout' => 30,
+                'headers' => [
+                    'accept' => 'application/json',
+                    'api-key' => $api_key,
+                    'content-type' => 'application/json',
+                ],
+                'body' => wp_json_encode($body),
+            ]
+        );
+
+        // Check request error
+        if (is_wp_error($response)) {
+            return false;
+        }
+
+        // Check response
+        $status_code = wp_remote_retrieve_response_code($response);
+        $response_body = wp_remote_retrieve_body($response);
+
+        if ($status_code < 200 || $status_code >= 300) {
+            return false;
+        }
+
+        return true;
+    }
+
+    return true;
+}
+
+/**
  * Export sql
  */
 function export_sql($file_path)
@@ -398,7 +493,6 @@ function est_backup_site()
     }
 
     if (!is_writable($backup_dir)) {
-        error_log('Backup directory not writable');
         return [
             'status' => false,
             'message' => '🚨 Backup directory not writable'
@@ -515,20 +609,6 @@ function est_backup_site()
         $file_path = $file->getRealPath();
         $relative  = str_replace($root, '', $file_path);
 
-        // // Bỏ cache & backup cũ
-        // if (strpos($relative, 'wp-content/cache') !== false) continue;
-        // if (strpos($relative, 'wp-content/backups') !== false) continue;
-        // if (strpos($relative, 'wp-content/uploads') === 0) continue;
-        // if (strpos($relative, 'node_modules') !== false) continue;
-        // if (strpos($relative, '.git') !== false) continue;
-        // if (preg_match('#/(debug\.log|error_log|.*\.log)$#i', $relative)) continue;
-
-        // if ($file->isDir()) {
-        //     $zip->addEmptyDir($relative);
-        // } else {
-        //     $zip->addFile($file_path, $relative);
-        // }
-
         // Normalize path
         $relative = str_replace('\\', '/', $relative);
 
@@ -585,6 +665,22 @@ function est_backup_site()
         'full',
         'success'
     );
+
+    // Clean old file
+    global $wpdb;
+    $table = $wpdb->prefix . 'maintenance_backups';
+
+    $all = $wpdb->get_results(
+        "SELECT * FROM $table ORDER BY id DESC",
+        ARRAY_A
+    );
+
+    $old_backups = array_slice($all, 4);
+
+    // Xóa các bản backup cũ và giữ lại 4 bản mới nhất
+    foreach ($old_backups as $row) {
+        est_delete_backup($row['id']);
+    }
 
     // ===== RETURN RESULT =====
     return [
@@ -687,8 +783,16 @@ function est_get_plugin_update_snapshot()
     }
 
     $snapshot = [];
+    $current_php = PHP_VERSION;
 
     foreach ($updates->response as $file => $info) {
+
+        $requires_php = $info->requires_php ?? '';
+
+        if (!empty($requires_php) && version_compare($current_php, $requires_php, '<')) {
+            continue;
+        }
+
         $snapshot[$file] = [
             'file'    => $file,
             'slug'    => $info->slug,
@@ -714,15 +818,25 @@ function est_update_plugins_from_snapshot()
     $all_plugins = get_plugins();
     $active_plugins = get_option('active_plugins', []);
     $inactive_plugins = [];
-    $message = "\n";
-    $message_after = "Inactive plugins:\n";
+    $message = "";
+    $message_after = "";
 
-    foreach ($all_plugins as $plugin_path => $plugin_data) {
-        if (!in_array($plugin_path, $active_plugins, true)) {
-            $inactive_plugins[$plugin_path] = $plugin_data['Name'];
-            $message_after .= " {$plugin_data['Name']}\n";
+    if (!empty($all_plugins)) {
+
+        $lines = [];
+
+        foreach ($all_plugins as $plugin_path => $plugin_data) {
+            if (!in_array($plugin_path, $active_plugins, true)) {
+                $inactive_plugins[$plugin_path] = $plugin_data['Name'];
+                $lines[] = "- {$plugin_data['Name']}";
+            }
+        }
+
+        if (!empty($lines)) {
+            $message_after = "Inactive plugins:\n" . implode("\n", $lines);
         }
     }
+
 
     // Lấy snapshot plugin cần update
     $snapshot = est_get_plugin_update_snapshot();
@@ -770,7 +884,6 @@ function est_update_plugins_from_snapshot()
 
         // STEP 1: Download zip
         $tmp = download_url($plugin['package']);
-        error_log("Downloaded: " . print_r($tmp, true));
         if (is_wp_error($tmp)) {
 
             est_add_log($plugin['name'] . ' update failed', 'error');
@@ -793,8 +906,6 @@ function est_update_plugins_from_snapshot()
         // 3️⃣ Extract zip
         $unzipped = unzip_file($tmp, WP_PLUGIN_DIR);
         @unlink($tmp);
-
-        error_log("unzipped: " . print_r($unzipped, true));
 
         if (is_wp_error($unzipped)) {
             $results[] = [
@@ -909,7 +1020,7 @@ function est_check_security($error = false)
 /**
  * CRUD
  */
-function send_lark_post($title, $content_blocks)
+function send_lark_post($title, $content_blocks, $key)
 {
 
     $timestamp = time();
@@ -934,7 +1045,7 @@ function send_lark_post($title, $content_blocks)
         ],
     ];
 
-    $ch = curl_init(LARK_WEBHOOK);
+    $ch = curl_init(LARK_WEBHOOK . $key);
     curl_setopt_array($ch, [
         CURLOPT_POST           => true,
         CURLOPT_RETURNTRANSFER => true,
@@ -949,10 +1060,11 @@ function send_lark_post($title, $content_blocks)
 function est_hanle_job($title, $results = [], $res = null)
 {
     $options = get_option('maintenance_options', []);
+    $log = get_option('maintenance_log');
     $member = esc_attr($options['member'] ?? 'webdev');
     $site = get_bloginfo('name');
     $datetime = current_time('Y-m-d H:i:s');
-
+    $key = $options['api_hook'] ?? "";
     $link = home_url('/');
 
     $current = PHP_VERSION;
@@ -990,6 +1102,14 @@ function est_hanle_job($title, $results = [], $res = null)
         $i++;
     }
 
+    if (isset($log['action']) && $log['action'] === 'monthly') {
+        $admin_url = admin_url() . 'tools.php?page=est-maintenance&checkTasks=1#sendmail';
+        $blocks[] = [[
+            'tag'  => 'text',
+            'text' => "Bấm vào đường dẫn đính kèm sau đó kiểm tra các task đã hoàn thành và tiến hành gửi mail: " . ($admin_url) . "\n\n",
+        ]];
+    }
+
     // Tính tổng số điểm thành công
     $total_steps = count($results);
     $successful_steps = 0;
@@ -1003,7 +1123,9 @@ function est_hanle_job($title, $results = [], $res = null)
         'text' => "Summary: {$successful_steps} / {$total_steps} steps successful.\n",
     ]];
 
-    if (!empty($res)) send_lark_post("$title \n🕒 $datetime", $blocks);
+    if (!empty($res)) send_lark_post("$title \n🕒 $datetime", $blocks, $key);
+
+    // est_report_mail();
 }
 
 

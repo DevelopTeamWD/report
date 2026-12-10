@@ -10,11 +10,13 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('LARK_WEBHOOK', 'https://open.larksuite.com/open-apis/bot/v2/hook/26381d2c-0b20-4d0c-aab2-f0db024f2ebf');
+define('LARK_WEBHOOK', 'https://open.larksuite.com/open-apis/bot/v2/hook/'); // 26381d2c-0b20-4d0c-aab2-f0db024f2ebf
 define('LARK_SECRET', '');
 define('PLUGIN_UPDATE_SECRET', 'CHANGE_ME');
 define('EST_WF_SCAN_STALE', 15 * MINUTE_IN_SECONDS);
 define('EST_WF_SCAN_TIMEOUT', 2 * HOUR_IN_SECONDS);
+define('EST_PLUGIN_URL', plugin_dir_url(__FILE__));
+define('EST_PLUGIN_PATH', plugin_dir_path(__FILE__));
 
 require_once plugin_dir_path(__FILE__) . 'class-scan.php';
 require_once plugin_dir_path(__FILE__) . 'helper.php';
@@ -147,7 +149,7 @@ function est_log_backup($file_path, $file_name, $type = 'full', $status = 'succe
 // Thêm link Settings vào trang plugin
 add_filter('plugin_action_links_' . plugin_basename(__FILE__), function ($links) {
 
-    $settings_link = '<a href="admin.php?page=est-maintenance">Settings</a>';
+    $settings_link = '<a href="/wp-admin/tools.php?page=est-required-plugins">Settings</a>';
     array_unshift($links, $settings_link);
 
     return $links;
@@ -244,7 +246,6 @@ function est_scan_done()
         $current_time = current_time('timestamp');
         $end_timestamp = strtotime($end_time);
 
-        error_log($current_time . '-' . $end_timestamp);
         // Nếu quá thời gian cho phép thì phản hồi không cần scan nữa
         if ($current_time > $end_timestamp) {
             wp_clear_scheduled_hook('est_scan_monitor');
@@ -275,7 +276,6 @@ function est_scan_done()
     }
 
     // ✅ DONE
-    error_log('Wordfence scan: DONE');
     wp_clear_scheduled_hook('est_scan_monitor');
 
     // Get issues
@@ -419,7 +419,6 @@ function lp_cron_function()
 {
     // --- Lock tránh chạy trùng (WP-Cron có thể trigger nhiều lần) ---
     if (get_transient('lp_cron_running')) {
-        error_log('> [CRON] Bỏ qua vì đang có instance khác chạy.');
         return;
     }
 
@@ -427,8 +426,6 @@ function lp_cron_function()
 
     $vn_tz   = new DateTimeZone('Asia/Ho_Chi_Minh');
     $vn_time = wp_date('Y-m-d H:i:s', time(), $vn_tz);
-
-    error_log('> [CRON] Bắt đầu chạy lúc: ' . $vn_time . ' (giờ VN)');
 
     lp_cron_update_option_date_to_next_run();
 
@@ -478,9 +475,6 @@ function lp_cron_update_option_date_to_next_run()
     $options['date'] = $tomorrow->format('Y-m-d');
 
     update_option('maintenance_options', $options);
-
-    error_log('> [CRON] Đã update option date = ' . $options['date']
-        . ' time = ' . $options['time']);
 }
 
 
@@ -543,42 +537,6 @@ function lp_cron_unschedule_all()
     while ($ts) {
         wp_unschedule_event($ts, 'lp_cron_hook');
         $ts = wp_next_scheduled('lp_cron_hook');
-    }
-}
-
-
-/**
- * =====================================================
- * PHẦN 4: ADMIN DEBUG — hiển thị trạng thái cron
- * =====================================================
- */
-
-add_action('admin_notices', 'lp_cron_debug_notice');
-
-function lp_cron_debug_notice()
-{
-    if (! current_user_can('manage_options')) {
-        return;
-    }
-
-    if (isset($_GET) && isset($_GET['page']) && $_GET['page'] === 'est-maintenance') {
-        $ts    = wp_next_scheduled('lp_cron_hook');
-        $vn_tz = new DateTimeZone('Asia/Ho_Chi_Minh');
-
-        echo '<div class="notice notice-info"><p>';
-        echo '<strong>=== CRON ===</strong><br>';
-
-        if ($ts) {
-            echo '<strong>Cron has been registered.:</strong><br>';
-            echo '- Run (VN): <strong>'
-                . esc_html(wp_date('Y-m-d H:i:s', $ts, $vn_tz)) . '</strong><br>';
-            echo '- Remaining time: '
-                . esc_html(human_time_diff(time(), $ts)) . '<br>';
-        } else {
-            echo '<span style="color:red"><strong>Cron is NOT registered.!</strong></span><br>';
-        }
-
-        echo '</p></div>';
     }
 }
 

@@ -7,14 +7,30 @@ add_action('admin_init', function () {
         [
             'type'              => 'array',
             'sanitize_callback' => function ($options) {
+                // Hook/token không được in ra UI nên ô nhập để trống nghĩa là giữ giá trị đã lưu.
+                $saved    = get_option('maintenance_options', []);
+                $api_hook = sanitize_text_field($options['api_hook'] ?? '');
+                $token    = sanitize_text_field($options['token'] ?? '');
+
+                if ($api_hook === '') {
+                    $api_hook = $saved['api_hook'] ?? '';
+                }
+                if ($token === '') {
+                    $token = $saved['token'] ?? '';
+                }
+
                 return [
-                    'hook'      => sanitize_text_field($options['hook'] ?? ''),
                     'member'    => sanitize_text_field($options['member'] ?? ''),
+                    'client'    => sanitize_text_field($options['client'] ?? ''),
                     'mail_test' => sanitize_text_field($options['mail_test'] ?? ''),
+                    'mail_report' => sanitize_text_field($options['mail_report'] ?? ''),
                     'test'      => sanitize_text_field($options['test'] ?? ''),
                     'time'      => sanitize_text_field($options['time'] ?? ''),
                     'date'      => sanitize_text_field($options['date'] ?? ''),
                     'explode'   => sanitize_textarea_field($options['explode'] ?? ''),
+                    'api_hook'  => $api_hook,
+                    'token'     => $token,
+                    'language'   => sanitize_textarea_field($options['language'] ?? ''),
                 ];
             },
             'default' => [],
@@ -32,11 +48,48 @@ add_action('admin_menu', function () {
         function () {
             $options = get_option('maintenance_options', []);
             $log = get_option('maintenance_log');
+
 ?>
         <div class="wrap">
             <div id="config">
                 <h3>Settings</h3>
-                <form method="post" action="options.php">
+
+                <?php
+
+                echo '<pre>';
+                var_dump($options);
+                echo '</pre>';
+
+                if (isset($_GET) && isset($_GET['page']) && $_GET['page'] === 'est-maintenance') {
+                    $ts    = wp_next_scheduled('lp_cron_hook');
+                    $vn_tz = new DateTimeZone('Asia/Ho_Chi_Minh');
+
+                    echo '<div class="notice notice-success"><p>';
+                    if ($ts) {
+                        echo '<strong>Cron has been registered.:</strong><br>';
+                        echo '- Run (VN): <strong>'
+                            . esc_html(wp_date('Y-m-d H:i:s', $ts, $vn_tz)) . '</strong><br>';
+                        echo '- Remaining time: '
+                            . esc_html(human_time_diff(time(), $ts)) . '<br>';
+                    } else {
+                        echo '<span style="color:red"><strong>Cron is NOT registered.!</strong></span><br>';
+                    }
+
+                    echo '</p></div>';
+                }
+                ?>
+
+                <style>
+                    .regular-text {
+                        padding: 8px 15px;
+                        /* width: 100%; */
+                        border: 1px solid #d8d8d8;
+                        display: block;
+                        background-color: #fff;
+                    }
+                </style>
+
+                <form method="post" action="options.php" style="background: #fff; padding: 14px 24px; border-radius: 4px;">
                     <?php settings_fields('maintenance_group'); ?>
                     <table class="form-table" role="presentation">
                         <tr>
@@ -45,6 +98,14 @@ add_action('admin_menu', function () {
                             </th>
                             <td>
                                 <input type="mail" name="maintenance_options[mail_test]" value="<?php echo esc_attr($options['mail_test'] ?? 'webdevdevelopment@enosta.com'); ?>" class="regular-text" />
+                            </td>
+                        </tr>
+                        <tr>
+                            <th scope="row">
+                                <label for="member">Mail report</label>
+                            </th>
+                            <td>
+                                <input type="mail" name="maintenance_options[mail_report]" value="<?php echo esc_attr($options['mail_report'] ?? 'webdevdevelopment@enosta.com'); ?>" class="regular-text" />
                             </td>
                         </tr>
 
@@ -59,14 +120,35 @@ add_action('admin_menu', function () {
 
                         <tr>
                             <th scope="row">
+                                <label for="member">Client</label>
+                            </th>
+                            <td>
+                                <input type="text" name="maintenance_options[client]" value="<?php echo esc_attr($options['client'] ?? ''); ?>" class="regular-text" />
+                            </td>
+                        </tr>
+
+                        <tr>
+                            <th scope="row">
+                                <label for="member">Language</label>
+                            </th>
+                            <td>
+                                <select name="maintenance_options[language]">
+                                    <option value="en" <?php selected($options['language'] ?? '', 'en'); ?>>English</option>
+                                    <option value="vi" <?php selected($options['language'] ?? '', 'vi'); ?>>Vietnamese</option>
+                                </select>
+                            </td>
+                        </tr>
+
+                        <tr>
+                            <th scope="row">
                                 <label for="member">Explode</label>
                             </th>
                             <td>
                                 <textarea name="maintenance_options[explode]" class="regular-text" rows="5" placeholder="/backup/"><?php echo esc_attr($options['explode'] ?? ''); ?></textarea>
                                 <br>
-                                <small>Enter each value on a new line</small>
-                                Example: <br>
-                                <pre>/backup</pre>
+                                <small>Enter each value on a new line</small><br>
+                                Example:
+                                <pre>/backup<br>/cache</pre>
 
                             </td>
                         </tr>
@@ -84,20 +166,157 @@ add_action('admin_menu', function () {
                                 <label for="member">Test today</label>
                             </th>
                             <td>
-                                <input type="text" name="maintenance_options[test]" value="<?php echo esc_attr($options['test'] ?? ''); ?>" class="regular-text" />
+                                <input type="text" name="maintenance_options[test]" value="<?php echo esc_attr($options['test'] ?? ''); ?>" class="regular-text" placeholder="Y-m-d" />
+                            </td>
+                        </tr>
+
+                        <tr>
+                            <th scope="row">
+                                <label for="member">Hook</label>
+                            </th>
+                            <td>
+                                <input type="password" name="maintenance_options[api_hook]" value="" autocomplete="new-password" class="regular-text" placeholder="<?php echo !empty($options['api_hook']) ? 'Saved (leave blank to keep)' : 'Enter hook'; ?>" />
+                            </td>
+                        </tr>
+
+                        <tr>
+                            <th scope="row">
+                                <label for="member">Token</label>
+                            </th>
+                            <td>
+                                <input type="password" name="maintenance_options[token]" value="" autocomplete="new-password" class="regular-text" placeholder="<?php echo !empty($options['token']) ? 'Saved (leave blank to keep)' : 'Enter token'; ?>" />
                             </td>
                         </tr>
 
                     </table>
-                    <input
-                        type="hidden" id="hook" name="maintenance_options[hook]" value="<?php echo esc_attr($options['hook'] ?? ''); ?>" class="regular-text" />
+
                     <?php submit_button(); ?>
                 </form>
 
             </div>
-            <div id="backup" style="background-color: #fff;padding: 12px;border-radius: 4px; margin-bottom: 1rem;">
+
+            <?php
+            $steps = $log['steps'] ?? [];
+            if (isset($_GET['checkTasks']) && $_GET['checkTasks'] == 1 && $log['action'] === 'monthly' && count($steps) > 5) { ?>
+                <div id="sendmail" style="background-color: #fff;padding: 12px;border-radius: 4px; margin-bottom: 1rem; margin-top: 1rem;">
+                    <h3>Xác nhận và gửi mail</h3>
+
+                    <p style="padding: 15px; background: #ffc500;"><strong>Chú ý: </strong>Tùy thuộc vào mỗi website và dựa vào bảng thông tin Maintenance ở phía dưới hoặc từ lark, hãy tick vào những ô cần để gửi đến mail khác hàng. Ví dụ website không có form, không có bản update nào thì không tick vào để tránh trường hợp các email bị giống nhau</p>
+
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                        <?php if (!empty($steps)) {
+                            $labels = [
+                                'en' => [
+                                    'backup_website'    => 'Created a full website backup',
+                                    'update_wordpress'  => 'Checked and updated WordPress / CMS core',
+                                    'update_plugin'     => 'Reviewed plugins and applied updates',
+                                    'send_mail'         => 'Sent a test email to confirm delivery',
+                                    'check_security'    => 'Ran security and malware scans',
+                                    'permission'        => 'Checked file and folder permissions',
+                                    'clean_database'    => 'Cleaned up the database',
+                                    'cache'             => 'Refreshed cache and applied basic optimisation',
+                                    'speed'             => 'Reviewed website speed',
+                                    'broken_links'      => 'Checked for broken links',
+                                    'seo_analytics'     => 'Checked SEO plugin, Google Analytics, Tag Manager and sitemap',
+                                ],
+                                'vi' => [
+                                    'backup_website'    => 'Sao lưu toàn bộ website', // TODO: Add Vietnamese translation
+                                    'update_wordpress'  => 'Kiểm tra, cập nhật WordPress / CMS',
+                                    'update_plugin'     => 'Kiểm tra và cập nhật plugin',
+                                    'send_mail'         => 'Gửi email thử để kiểm tra chức năng gửi email',
+                                    'check_security'    => 'Quét bảo mật và mã độc',
+                                    'permission'        => 'Kiểm tra quyền truy cập file và thư mục',
+                                    'clean_database'    => 'Dọn dẹp database',
+                                    'cache'             => 'Xóa cache, tối ưu cơ bản',
+                                    'speed'             => 'Kiểm tra tốc độ website',
+                                    'broken_links'      => 'Kiểm tra link hỏng',
+                                    'seo_analytics'     => 'Kiểm tra plugin SEO, Google Analytics, Tag Manager và sitemap',
+                                ],
+                            ];
+
+                            $lang = ($options['language'] === 'en') ? 'en' : 'vi';
+                            $current_labels = $labels[$lang];
+
+                            foreach ($steps as $step) {
+                                $step_key = $step['step'] ?? '';
+                                $label = $current_labels[$step_key] ?? '';
+                                if ($label === '') {
+                                    continue; // Skip empty labels
+                                }
+                                $step_id = 'step-' . sanitize_html_class($step_key);
+
+                        ?>
+                                <tr>
+                                    <td valign="middle" style="padding:11px 0;border-bottom:1px solid #E8ECF3;font-size:14px;line-height:21px;color:#20242D;">
+                                        <input
+                                            id="<?php echo esc_attr($step_id); ?>"
+                                            type="checkbox"
+                                            name="tasks[]"
+                                            value="<?php echo esc_attr($label); ?>">
+                                        <label for="<?php echo esc_attr($step_id); ?>">
+                                            <?php echo esc_html($label); ?>
+                                        </label>
+                                    </td>
+                                </tr>
+                        <?php }
+                        }
+                        ?>
+                    </table>
+                    <button id="btn-send" class="button button-primary">Send Mail</button>
+                </div>
+                <script type="text/javascript">
+                    jQuery(function($) {
+                        $('#btn-send').on('click', function(e) {
+                            e.preventDefault();
+
+                            var $btn = $(this);
+
+                            // Lấy tất cả task đã checked
+                            var tasks = [];
+                            $('input[name="tasks[]"]:checked').each(function() {
+                                tasks.push($(this).val());
+                            });
+
+                            if (tasks.length === 0) {
+                                alert('Vui lòng chọn ít nhất một task trước khi gửi mail.');
+                                return;
+                            }
+
+                            $btn.prop('disabled', true).text('Đang gửi...');
+
+                            $.ajax({
+                                url: "<?php echo esc_url(admin_url('admin-ajax.php')); ?>",
+                                type: 'POST',
+                                dataType: 'json',
+                                data: {
+                                    action: 'est_send_mail_tasks',
+                                    tasks: tasks,
+                                },
+                                success: function(response) {
+                                    if (response.success) {
+                                        alert(response.data.message || 'Gửi mail thành công!');
+                                        $('#sendmail').remove();
+                                    } else {
+                                        alert(response.data.message || 'Có lỗi xảy ra.');
+                                    }
+                                },
+                                error: function(xhr) {
+                                    console.error(xhr.responseText);
+                                    alert('Lỗi kết nối server. Vui lòng thử lại.');
+                                },
+                                complete: function() {
+                                    $btn.prop('disabled', false).text('Send Mail');
+                                }
+                            });
+                        });
+                    });
+                </script>
+            <?php } ?>
+
+            <div id="backup" style="background-color: #fff;padding: 12px;border-radius: 4px; margin-bottom: 1rem; margin-top: 1rem;">
                 <?php
                 if (!empty($log)) {
+
                     echo '<h3>' . ucfirst($log['action']) . ' Maintenance</h3>';
                     echo '<p>Last run: ' . esc_html($log['last_run']) . '</p>';
                     if (!empty($log['steps'])) {
@@ -113,6 +332,7 @@ add_action('admin_menu', function () {
                 }
                 ?>
             </div>
+
             <div id="backup" style="background-color: #fff;padding: 12px;border-radius: 4px;">
                 <h3>Backups</h3>
                 <?php
@@ -199,6 +419,8 @@ add_action('admin_menu', function () {
                 </table>
             </div>
         </div>
+
+
         <script>
             jQuery(document).ready(function($) {
 
@@ -262,3 +484,21 @@ add_action('admin_menu', function () {
         }
     );
 });
+
+
+add_action('wp_ajax_est_send_mail_tasks', 'est_handle_send_mail_tasks');
+
+function est_handle_send_mail_tasks()
+{
+
+    $tasks = isset($_POST['tasks']) ? (array) $_POST['tasks'] : [];
+
+    est_report_mail($tasks);
+
+    wp_send_json_success([
+        'message' => 'Đã gửi mail với ' . count($tasks) . ' task.',
+        'tasks'   => $tasks,
+    ]);
+
+    exit();
+}

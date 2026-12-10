@@ -14,14 +14,13 @@ class Plugins
      */
     public function register_required_plugins_page()
     {
-        add_menu_page(
+        add_submenu_page(
+            'tools.php',
             'Required Plugins',
             'Required Plugins',
             'manage_options',
             'est-required-plugins',
             [$this, 'required_plugins_page'],
-            'dashicons-admin-plugins',
-            3
         );
     }
 
@@ -38,7 +37,7 @@ class Plugins
 ?>
         <div class="wrap">
             <h1>Required Plugins</h1>
-            <p>Please install and activate required plugins:</p>
+            <h3>Please install and activate required plugins:</h3>
 
             <ul>
                 <?php foreach ($plugins as $plugin) : ?>
@@ -82,7 +81,6 @@ class Plugins
     {
         return [
             'wp-mail-smtp/wp_mail_smtp.php' => 'WP Mail SMTP',
-            // 'wp-crontrol/wp-crontrol.php'   => 'WP Crontrol',
             'wordfence/wordfence.php'       => 'Wordfence Security',
         ];
     }
@@ -139,6 +137,10 @@ class Plugins
 
         echo '<div class="notice notice-warning"><p><strong>Required plugins missing:</strong></p><ul>';
 
+        if (!class_exists('ZipArchive')) {
+            echo '<li>ZipArchive not installed. Please config on hosting</li>';
+        }
+
         foreach ($need as $plugin_file => $data) {
 
             $slug = dirname($plugin_file);
@@ -192,7 +194,6 @@ class Plugins
 
             $slug = dirname($plugin_file);
 
-            // install nếu chưa có
             if ($data['status'] === 'not_installed') {
 
                 $api = plugins_api('plugin_information', [
@@ -204,7 +205,6 @@ class Plugins
                 }
             }
 
-            // activate nếu chưa active
             if ($data['status'] !== 'active') {
                 if (!is_plugin_active($plugin_file)) {
                     activate_plugin($plugin_file);
