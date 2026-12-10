@@ -119,7 +119,23 @@ class Plugins
     }
 
     /**
-     *  Admin notice
+     * Kiểm tra yêu cầu server mà plugin cần để chạy bảo trì.
+     *
+     * @return string[] danh sách lỗi, rỗng nếu đủ
+     */
+    private function get_environment_errors()
+    {
+        $errors = [];
+
+        if (!class_exists('ZipArchive')) {
+            $errors[] = 'PHP extension "zip" (ZipArchive) is not enabled. Backup and restore will fail. Please enable it on the hosting (php.ini: extension=zip).';
+        }
+
+        return $errors;
+    }
+
+    /**
+     *  Admin notice: gộp lỗi server và plugin thiếu vào một thông báo duy nhất.
      */
     public function required_plugins_notice()
     {
@@ -127,47 +143,46 @@ class Plugins
             return;
         }
 
-        $plugins = $this->get_missing_plugins();
+        $items = [];
 
-        $need = array_filter($plugins, function ($p) {
-            return $p['status'] !== 'active';
-        });
-
-        if (empty($need)) return;
-
-        echo '<div class="notice notice-warning"><p><strong>Required plugins missing:</strong></p><ul>';
-
-        if (!class_exists('ZipArchive')) {
-            echo '<li>ZipArchive not installed. Please config on hosting</li>';
+        // Lỗi môi trường server (độc lập với trạng thái plugin).
+        foreach ($this->get_environment_errors() as $error) {
+            $items[] = esc_html($error);
         }
 
-        foreach ($need as $plugin_file => $data) {
+        // Plugin bắt buộc chưa cài hoặc chưa bật.
+        foreach ($this->get_missing_plugins() as $plugin_file => $data) {
+            if ($data['status'] === 'active') {
+                continue;
+            }
 
             $slug = dirname($plugin_file);
 
-            echo '<li>' . esc_html($data['name']) . ' - ';
-
             if ($data['status'] === 'not_installed') {
-
                 $url = wp_nonce_url(
                     admin_url('update.php?action=install-plugin&plugin=' . $slug),
                     'install-plugin_' . $slug
                 );
-
-                echo '<a href="' . esc_url($url) . '" class="button button-primary button-small">Install</a>';
-            } elseif ($data['status'] === 'inactive') {
-
+                $button = '<a href="' . esc_url($url) . '" class="button button-primary button-small">Install</a>';
+            } else {
                 $url = wp_nonce_url(
                     admin_url('plugins.php?action=activate&plugin=' . urlencode($plugin_file)),
                     'activate-plugin_' . $plugin_file
                 );
-
-                echo '<a href="' . esc_url($url) . '" class="button button-primary button-small">Activate</a>';
+                $button = '<a href="' . esc_url($url) . '" class="button button-primary button-small">Activate</a>';
             }
 
-            echo '</li>';
+            $items[] = esc_html($data['name']) . ' (' . esc_html($data['status']) . ') - ' . $button;
         }
 
+        if (empty($items)) {
+            return;
+        }
+
+        echo '<div class="notice notice-error"><p><strong>EST Maintenance: requirements missing</strong></p><ul style="list-style:disc;padding-left:20px;">';
+        foreach ($items as $item) {
+            echo '<li>' . $item . '</li>';
+        }
         echo '</ul></div>';
     }
 

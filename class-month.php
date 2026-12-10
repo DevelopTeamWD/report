@@ -525,54 +525,15 @@ class Month
 
     private function maintenance()
     {
+        est_register_fatal_logger();
+        est_timeline('Bắt đầu các bước bảo trì tháng');
 
-        $permission = $this->check_permission_files();
-        est_add_maintenance_step(
-            'permission',
-            $permission['status'],
-            $permission['message'],
-            'Check File Permissions'
-        );
-
-        $clean_database = $this->clean_database();
-        est_add_maintenance_step(
-            'clean_database',
-            $clean_database['status'],
-            $clean_database['message'],
-            'Clean Database'
-        );
-
-        $cache = $this->optimize_performance();
-        est_add_maintenance_step(
-            'cache',
-            $cache['status'],
-            $cache['message'],
-            'Cache & Performance Optimization'
-        );
-
-        $speed = $this->check_speed();
-        est_add_maintenance_step(
-            'speed',
-            $speed['status'],
-            $speed['message'],
-            'Test Speed'
-        );
-
-        $broken_links = $this->check_broken_links();
-        est_add_maintenance_step(
-            'broken_links',
-            $broken_links['status'],
-            $broken_links['message'],
-            'Check broken links'
-        );
-
-        $seo_analytics = $this->check_seo_analytics();
-        est_add_maintenance_step(
-            'seo_analytics',
-            $seo_analytics['status'],
-            $seo_analytics['message'],
-            'Check SEO & Analytics'
-        );
+        est_run_step('permission', 'Check File Permissions', 'Bước 1/6: đang kiểm tra quyền file', [$this, 'check_permission_files']);
+        est_run_step('clean_database', 'Clean Database', 'Bước 2/6: đang dọn dẹp và tối ưu database', [$this, 'clean_database']);
+        est_run_step('cache', 'Cache & Performance Optimization', 'Bước 3/6: đang xóa cache và tối ưu hiệu năng', [$this, 'optimize_performance']);
+        est_run_step('speed', 'Test Speed', 'Bước 4/6: kiểm tra tốc độ', [$this, 'check_speed']);
+        est_run_step('broken_links', 'Check broken links', 'Bước 5/6: đang quét link hỏng (có thể lâu)', [$this, 'check_broken_links']);
+        est_run_step('seo_analytics', 'Check SEO & Analytics', 'Bước 6/6: đang kiểm tra SEO, sitemap và mã theo dõi', [$this, 'check_seo_analytics']);
 
         est_report();
     }

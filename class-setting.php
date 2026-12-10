@@ -56,10 +56,6 @@ add_action('admin_menu', function () {
 
                 <?php
 
-                echo '<pre>';
-                var_dump($options);
-                echo '</pre>';
-
                 if (isset($_GET) && isset($_GET['page']) && $_GET['page'] === 'est-maintenance') {
                     $ts    = wp_next_scheduled('lp_cron_hook');
                     $vn_tz = new DateTimeZone('Asia/Ho_Chi_Minh');
@@ -313,25 +309,35 @@ add_action('admin_menu', function () {
                 </script>
             <?php } ?>
 
-            <div id="backup" style="background-color: #fff;padding: 12px;border-radius: 4px; margin-bottom: 1rem; margin-top: 1rem;">
-                <?php
-                if (!empty($log)) {
-
-                    echo '<h3>' . ucfirst($log['action']) . ' Maintenance</h3>';
-                    echo '<p>Last run: ' . esc_html($log['last_run']) . '</p>';
-                    if (!empty($log['steps'])) {
-                        foreach ($log['steps'] as $index => $step) {
-                            echo sprintf(
-                                '<p>#%d %s <br> %s</p>',
-                                $index + 1,
-                                esc_html($step['title']),
-                                nl2br(esc_html($step['message']))
-                            );
-                        }
-                    }
-                }
-                ?>
+            <div id="timeline" style="background-color: #fff;padding: 12px;border-radius: 4px; margin-bottom: 1rem; margin-top: 1rem;">
+                <h3>Timeline <small style="font-weight:normal;color:#777;">(giờ Việt Nam, GMT+7)</small> <small id="timeline-state" style="font-weight:normal;color:#777;"></small></h3>
+                <div id="timeline-body"><?php echo est_render_timeline_html(); ?></div>
             </div>
+            <script>
+                jQuery(function($) {
+                    var timer = null;
+
+                    function loadTimeline() {
+                        $.post(ajaxurl, {
+                            action: 'est_get_timeline'
+                        }, function(res) {
+                            if (!res || !res.success) return;
+                            $('#timeline-body').html(res.data.html);
+                            $('#timeline-state').text(res.data.running ? '(đang chạy, tự làm mới mỗi 5 giây)' : '');
+                            if (!res.data.running && timer) {
+                                clearInterval(timer);
+                                timer = null;
+                            }
+                        }, 'json');
+                    }
+
+                    <?php if (($log['status'] ?? '') === 'running') : ?>
+                        loadTimeline();
+                        timer = setInterval(loadTimeline, 5000);
+                    <?php endif; ?>
+                });
+            </script>
+
 
             <div id="backup" style="background-color: #fff;padding: 12px;border-radius: 4px;">
                 <h3>Backups</h3>

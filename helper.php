@@ -504,6 +504,8 @@ function est_backup_site()
     $zip_file = "{$backup_dir}/backup_{$time}.zip";
 
     // ===== 2️⃣ EXPORT DATABASE =====
+    est_timeline('Backup: đang xuất database', 'info', false, ['File: ' . str_replace(ABSPATH, '', $db_file)]);
+    $db_started = time();
     try {
         // Capture output của hàm export_sql
         ob_start();
@@ -531,21 +533,37 @@ function est_backup_site()
         ];
     }
 
+    global $wpdb;
+    est_timeline('Backup: xuất database xong', 'success', false, [
+        count((array) $wpdb->get_col('SHOW TABLES')) . ' bảng',
+        'Dung lượng SQL: ' . size_format(strlen($sql_content)),
+        'Thời gian: ' . est_format_duration(time() - $db_started),
+    ]);
+
     if (!class_exists('ZipArchive')) {
+        @unlink($db_file);
         return [
             'status' => false,
-            'message' => 'ZipArchive not installed'
+            'message' => '- ZipArchive not installed (PHP extension zip is disabled)'
         ];
     }
 
     // ===== 2️⃣ ZIP SOURCE CODE + DB =====
     $zip = new ZipArchive();
-    if ($zip->open($zip_file, ZipArchive::CREATE) !== true) {
+    $open = $zip->open($zip_file, ZipArchive::CREATE);
+    if ($open !== true) {
+        @unlink($db_file);
         return [
             'status' => false,
-            'message' => " 🚨 Cannot create zip file"
+            'message' => " 🚨 Cannot create zip file " . str_replace(ABSPATH, '', $zip_file) . " (ZipArchive error code {$open})"
         ];
     }
+
+    est_timeline('Backup: đang nén mã nguồn', 'info', false, ['File: ' . str_replace(ABSPATH, '', $zip_file)]);
+    $zip_started    = time();
+    $added_files    = 0;
+    $excluded_files = 0;
+    $failed_files   = [];
 
     // Add WordPress files
     // ===== 4️⃣ ZIP FILES =====
@@ -642,22 +660,47 @@ function est_backup_site()
         }
 
         if ($exclude) {
+            $excluded_files++;
             continue;
         }
 
         if ($file->isDir()) {
             $zip->addEmptyDir($relative);
+        } elseif ($file_path === false || !is_readable($file_path)) {
+            $failed_files[] = $relative;
+        } elseif ($zip->addFile($file_path, $relative)) {
+            $added_files++;
         } else {
-            $zip->addFile($file_path, $relative);
+            $failed_files[] = $relative;
         }
     }
 
     // Add DB file
     $zip->addFile($db_file, basename($db_file));
-    $zip->close();
+    $closed = $zip->close();
 
     // ===== DELETE SQL FILE =====
-    unlink($db_file);
+    @unlink($db_file);
+
+    if (!$closed || !file_exists($zip_file)) {
+        return [
+            'status'  => false,
+            'message' => '- Failed to write zip file (disk full or permission denied): ' . str_replace(ABSPATH, '', $zip_file),
+        ];
+    }
+
+    $zip_details = [
+        "Đã nén {$added_files} file, bỏ qua {$excluded_files} file theo danh sách loại trừ",
+        'Dung lượng: ' . size_format(filesize($zip_file)),
+        'Thời gian: ' . est_format_duration(time() - $zip_started),
+    ];
+    foreach (array_slice($failed_files, 0, 10) as $failed) {
+        $zip_details[] = 'Cannot read file: ' . $failed;
+    }
+    if (count($failed_files) > 10) {
+        $zip_details[] = '... và ' . (count($failed_files) - 10) . ' file khác không đọc được';
+    }
+    est_timeline('Backup: nén xong', empty($failed_files) ? 'success' : 'error', false, $zip_details);
 
     est_log_backup(
         $zip_file,
@@ -667,7 +710,6 @@ function est_backup_site()
     );
 
     // Clean old file
-    global $wpdb;
     $table = $wpdb->prefix . 'maintenance_backups';
 
     $all = $wpdb->get_results(
@@ -678,14 +720,24 @@ function est_backup_site()
     $old_backups = array_slice($all, 4);
 
     // Xóa các bản backup cũ và giữ lại 4 bản mới nhất
+    $removed = [];
     foreach ($old_backups as $row) {
         est_delete_backup($row['id']);
+        $removed[] = 'Đã xóa bản cũ: ' . $row['file_name'];
+    }
+    if (!empty($removed)) {
+        est_timeline('Backup: dọn bản backup cũ (giữ 4 bản mới nhất)', 'info', false, $removed);
     }
 
     // ===== RETURN RESULT =====
+    $message = "- Backup completed: " . basename($zip_file) . ' (' . size_format(filesize($zip_file)) . ')';
+    if (!empty($failed_files)) {
+        $message .= "\n- " . count($failed_files) . ' file could not be read and were skipped';
+    }
+
     return [
         'status'   => true,
-        'message'   => "- Backup completed",
+        'message'   => $message,
         'file'      => $zip_file,
         'size_mb'   => round(filesize($zip_file) / 1024 / 1024, 2),
         'created_at' => current_time('mysql')
@@ -744,6 +796,7 @@ function est_update_wordpress_core()
     }
 
     // Perform update
+    est_timeline("Core: đang cập nhật WordPress {$current_version} → {$update->current}");
     $upgrader = new Core_Upgrader();
     $result   = $upgrader->upgrade($update);
 
@@ -852,18 +905,37 @@ function est_update_plugins_from_snapshot()
         ];
     }
 
+    est_timeline(
+        'Cập nhật plugin: tìm thấy ' . count($snapshot) . ' plugin có bản mới',
+        'info',
+        false,
+        array_map(function ($p) {
+            return "{$p['name']}: {$p['from']} → {$p['to']}";
+        }, array_values($snapshot))
+    );
+
     // Khởi tạo WP Filesystem
-    WP_Filesystem();
+    if (!WP_Filesystem()) {
+        return [
+            'status'  => false,
+            'message' => '- Cannot initialise WP Filesystem (check FS_METHOD / file permissions)',
+        ];
+    }
 
     global $wp_filesystem;
 
     $results = [];
+    $index   = 0;
+    $count   = count($snapshot);
 
     foreach ($snapshot as $plugin) {
 
         $success = false;
+        $index++;
 
         $plugin_file = $plugin['file'];
+
+        est_timeline("Cập nhật plugin {$index}/{$count}: {$plugin['name']} {$plugin['from']} → {$plugin['to']}");
 
         // Nếu là akismet thì xóa luôn
         if ($plugin_file === 'akismet/akismet.php') {
@@ -879,6 +951,20 @@ function est_update_plugins_from_snapshot()
                 $wp_filesystem->delete($plugin_dir, true);
             }
 
+            est_timeline('Đã hủy kích hoạt và xóa Akismet (không cập nhật)', 'info');
+            continue;
+        }
+
+        if (empty($plugin['package'])) {
+            $reason = 'No download package (premium plugin or license expired)';
+            est_timeline("Lỗi cập nhật {$plugin['name']}", 'error', false, [$reason]);
+            $results[] = [
+                'name'   => $plugin['name'],
+                'from'   => $plugin['from'],
+                'to'     => $plugin['to'],
+                'status' => 'DOWNLOAD_FAIL',
+                'reason' => $reason,
+            ];
             continue;
         }
 
@@ -888,11 +974,15 @@ function est_update_plugins_from_snapshot()
 
             est_add_log($plugin['name'] . ' update failed', 'error');
 
+            $reason = 'Download failed: ' . $tmp->get_error_message();
+            est_timeline("Lỗi cập nhật {$plugin['name']}", 'error', false, [$reason]);
+
             $results[] = [
                 'name'   => $plugin['name'],
                 'from'   => $plugin['from'],
                 'to'     => $plugin['to'],
                 'status' => 'DOWNLOAD_FAIL',
+                'reason' => $reason,
             ];
             continue;
         }
@@ -908,18 +998,27 @@ function est_update_plugins_from_snapshot()
         @unlink($tmp);
 
         if (is_wp_error($unzipped)) {
+            // Thư mục cũ đã bị xóa ở bước 2: plugin này hiện không còn trên site.
+            $reason = 'Unzip failed: ' . $unzipped->get_error_message() . ' (old version already removed, plugin is missing)';
+            est_timeline("Lỗi cập nhật {$plugin['name']}", 'error', false, [$reason]);
+
             $results[] = [
                 'name'   => $plugin['name'],
                 'from'   => $plugin['from'],
                 'to'     => $plugin['to'],
                 'status' => 'UNZIP_FAIL',
+                'reason' => $reason,
             ];
             continue;
         }
 
         // 4️⃣ Activate
+        $activate_error = '';
         if (!is_plugin_active($plugin['file'])) {
-            activate_plugin($plugin['file']);
+            $activated = activate_plugin($plugin['file']);
+            if (is_wp_error($activated)) {
+                $activate_error = 'Activate failed: ' . $activated->get_error_message();
+            }
         }
 
         // 5️⃣ Verify version
@@ -927,13 +1026,26 @@ function est_update_plugins_from_snapshot()
         $plugins_after = get_plugins();
         $new_version = $plugins_after[$plugin['file']]['Version'] ?? '';
 
-        $success = $new_version && version_compare($new_version, $plugin['to'], '>=');
+        $success = $new_version && version_compare($new_version, $plugin['to'], '>=') && $activate_error === '';
+
+        $reason = '';
+        if (!$success) {
+            $reason = $activate_error ?: ('Version after update is ' . ($new_version ?: 'unknown') . ', expected ' . $plugin['to']);
+        }
+
+        est_timeline(
+            ($success ? 'Đã cập nhật ' : 'Lỗi cập nhật ') . "{$plugin['name']}" . ($success ? " lên {$new_version}" : ''),
+            $success ? 'success' : 'error',
+            false,
+            $reason ? [$reason] : []
+        );
 
         $results[] = [
             'name'   => $plugin['name'],
             'from'   => $plugin['from'],
             'to'     => $plugin['to'],
             'status' => $success ? 'SUCCESS' : 'VERIFY_FAIL',
+            'reason' => $reason,
         ];
     }
 
@@ -947,14 +1059,16 @@ function est_update_plugins_from_snapshot()
 
     $i = 1;
 
+    $lines = [];
     foreach ($results as $r) {
         if ($r['status'] !== 'SUCCESS') {
             $update_failed[] = $r['name'];
         }
-        $newline = ($i < $total - 1) ? "\n" : '';
-        $message .= "- {$r['name']}: {$r['from']} → {$r['to']} [{$r['status']}]{$newline}";
+        $reason  = !empty($r['reason']) ? " - {$r['reason']}" : '';
+        $lines[] = "- {$r['name']}: {$r['from']} → {$r['to']} [{$r['status']}]{$reason}";
         $i++;
     }
+    $message .= implode("\n", $lines);
 
     return [
         'status' => !empty($update_failed) ? false : true,
@@ -998,9 +1112,15 @@ function est_check_security($error = false)
                     continue;
                 }
                 if (!empty($issue['shortMsg'])) {
-                    $message .= "    {$issue['shortMsg']}\n";
+                    // Ghi kèm file bị ảnh hưởng (nếu Wordfence có) để biết lỗi nằm ở đâu.
+                    $file = $issue['data']['file'] ?? '';
+                    $message .= "- [{$issue['type']}] {$issue['shortMsg']}" . ($file ? " ({$file})" : '') . "\n";
                 }
             }
+        }
+
+        if ($error) {
+            $message = "- Scan did not finish within the wait time, results may be incomplete\n" . $message;
         }
 
         $results = [
@@ -1053,8 +1173,25 @@ function send_lark_post($title, $content_blocks, $key)
         CURLOPT_POSTFIELDS     => json_encode($data, JSON_UNESCAPED_UNICODE),
         CURLOPT_TIMEOUT        => 10,
     ]);
-    curl_exec($ch);
+    $body      = curl_exec($ch);
+    $curl_err  = curl_error($ch);
+    $http_code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
+
+    if ($body === false) {
+        return ['ok' => false, 'error' => 'Connection error: ' . $curl_err];
+    }
+
+    // Lark trả HTTP 200 kèm JSON; code/StatusCode = 0 nghĩa là thành công.
+    $json = json_decode((string) $body, true);
+    $code = $json['code'] ?? $json['StatusCode'] ?? null;
+
+    if ($http_code !== 200 || (string) $code !== '0') {
+        $msg = $json['msg'] ?? $json['StatusMessage'] ?? substr((string) $body, 0, 200);
+        return ['ok' => false, 'error' => "HTTP {$http_code}, code " . ($code ?? 'n/a') . ": {$msg}"];
+    }
+
+    return ['ok' => true, 'error' => ''];
 }
 
 function est_hanle_job($title, $results = [], $res = null)
@@ -1063,7 +1200,7 @@ function est_hanle_job($title, $results = [], $res = null)
     $log = get_option('maintenance_log');
     $member = esc_attr($options['member'] ?? 'webdev');
     $site = get_bloginfo('name');
-    $datetime = current_time('Y-m-d H:i:s');
+    $datetime = est_vn_now();
     $key = $options['api_hook'] ?? "";
     $link = home_url('/');
 
@@ -1123,7 +1260,15 @@ function est_hanle_job($title, $results = [], $res = null)
         'text' => "Summary: {$successful_steps} / {$total_steps} steps successful.\n",
     ]];
 
-    if (!empty($res)) send_lark_post("$title \n🕒 $datetime", $blocks, $key);
+    if (empty($res)) {
+        return null;
+    }
+
+    if (empty($key)) {
+        return ['ok' => false, 'error' => 'Lark hook is not configured (Settings → Hook)'];
+    }
+
+    return send_lark_post("$title \n🕒 $datetime", $blocks, $key);
 
     // est_report_mail();
 }
@@ -1152,8 +1297,18 @@ function est_report()
     $is_scan = est_get_schedule();
 
     if (!empty($is_scan)) {
+        est_timeline('Đang gửi báo cáo về Lark');
+
         $log = get_option('maintenance_log');
         extract($log);
-        est_hanle_job(ucfirst($action) . ' Maintenance', $steps, true);
+        $lark = est_hanle_job(ucfirst($action) . ' Maintenance', $steps, true);
+
+        if (!empty($lark['ok'])) {
+            est_timeline('Đã gửi báo cáo về Lark thành công', 'success');
+        } else {
+            est_timeline('Lỗi gửi báo cáo về Lark', 'error', false, [$lark['error'] ?? 'Unknown error']);
+        }
+
+        est_finish_run();
     }
 }
