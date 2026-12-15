@@ -214,12 +214,238 @@ class Month
         ];
     }
 
+    /**
+     * Đo tốc độ trang chủ qua API /api/?speed= của app "maintenance" (PageSpeed Insights,
+     * mobile + desktop trong 1 lần gọi). Lỗi bước khi: chưa cấu hình Maintenance API URL,
+     * request lỗi, hoặc cả 2 thiết bị đều không đo được điểm.
+     */
     function check_speed()
     {
+        $url = home_url('/');
+
+        $res = est_maintenance_api_get('/api/', ['speed' => $url]);
+
+        if (!$res['ok']) {
+            if ($res['error'] === 'not_configured') {
+                return [
+                    'status'  => true,
+                    'message' => "- Maintenance API URL chưa được cấu hình (Settings), bỏ qua check speed.",
+                ];
+            }
+
+            return [
+                'status'  => false,
+                'message' => "- Không gọi được PageSpeed qua maintenance: {$res['error']}",
+            ];
+        }
+
+        $data = $res['data']['data'] ?? [];
+        $errors_by_device = $res['data']['errors'] ?? [];
+
+        $lines = ["URL: {$url}"];
+        $has_score = false;
+
+        foreach (['mobile', 'desktop'] as $device) {
+            if (isset($data[$device]['performance_score'])) {
+                $has_score = true;
+                $score   = (int) $data[$device]['performance_score'];
+                $metrics = $data[$device]['metrics'] ?? [];
+
+                $parts = [];
+                foreach (['lcp', 'tbt', 'cls'] as $key) {
+                    $display = $metrics[$key]['display_value'] ?? null;
+                    if (!empty($display)) {
+                        $parts[] = strtoupper($key) . ' ' . $display;
+                    }
+                }
+
+                $lines[] = ucfirst($device) . ": {$score}/100" . (!empty($parts) ? ' (' . implode(', ', $parts) . ')' : '');
+            } elseif (isset($errors_by_device[$device])) {
+                $lines[] = ucfirst($device) . ': lỗi - ' . ($errors_by_device[$device]['message'] ?? 'unknown error');
+            }
+        }
+
+        if (!$has_score) {
+            return [
+                'status'  => false,
+                'message' => "- " . implode("\n- ", $lines),
+            ];
+        }
+
         return [
-            'status'  => false,
-            'message' => "- Please test speed manually using tools like Google PageSpeed Insights or GTmetrix.",
+            'status'  => empty($errors_by_device),
+            'message' => implode("\n", $lines),
         ];
+    }
+
+    /**
+     * Gọi PageSpeed Insights API, thử lại khi gặp 429 / 5xx / timeout.
+     *
+     * @return array ['ok' => bool, 'json' => array|null, 'error' => string, 'seconds' => float]
+     */
+    private function pagespeed_request($url, $strategy, $key, $max_attempts = 3)
+    {
+        $query = [
+            'url'      => $url,
+            'strategy' => $strategy,
+            'category' => 'performance',
+        ];
+        if ($key !== '') {
+            $query['key'] = $key;
+        }
+
+        $endpoint = add_query_arg(
+            array_map('rawurlencode', $query),
+            'https://www.googleapis.com/pagespeedonline/v5/runPagespeed'
+        );
+
+        $error = 'Unknown error';
+
+        for ($attempt = 1; $attempt <= $max_attempts; $attempt++) {
+            // set_time_limit đếm lại từ 0 mỗi lần gọi: đủ cho 1 request (timeout 120s) + thời gian chờ,
+            // nên nhiều lần thử lại không cộng dồn vượt max_execution_time.
+            if (function_exists('set_time_limit')) {
+                @set_time_limit(180);
+            }
+
+            $started  = microtime(true);
+            $response = wp_remote_get($endpoint, ['timeout' => 120]);
+            $seconds  = round(microtime(true) - $started, 1);
+
+            if (is_wp_error($response)) {
+                $error = 'Request failed: ' . $response->get_error_message();
+                $retry = true;
+            } else {
+                $code = (int) wp_remote_retrieve_response_code($response);
+                $json = json_decode(wp_remote_retrieve_body($response), true);
+
+                if ($code === 200 && isset($json['lighthouseResult'])) {
+                    return ['ok' => true, 'json' => $json, 'error' => '', 'seconds' => $seconds];
+                }
+
+                $api_message = $json['error']['message'] ?? 'No Lighthouse result';
+                $error = "HTTP {$code}: {$api_message}";
+
+                // 400 (URL không truy cập được, key sai...) thử lại cũng không qua.
+                $retry = $code === 429 || $code >= 500;
+            }
+
+            if (!$retry || $attempt === $max_attempts) {
+                break;
+            }
+
+            est_timeline("Test Speed: {$error}, thử lại lần " . ($attempt + 1) . " sau " . (10 * $attempt) . 's', 'info');
+            sleep(10 * $attempt);
+        }
+
+        return ['ok' => false, 'json' => null, 'error' => $error, 'seconds' => 0];
+    }
+
+    /**
+     * Rút gọn kết quả Lighthouse thành điểm, chỉ số, lỗi đo và gợi ý cải thiện.
+     */
+    private function parse_pagespeed(array $json)
+    {
+        $lh     = $json['lighthouseResult'] ?? [];
+        $audits = $lh['audits'] ?? [];
+
+        $score = $lh['categories']['performance']['score'] ?? null;
+        $score = $score === null ? null : (int) round($score * 100);
+
+        $metric_ids = [
+            'first-contentful-paint'   => 'FCP',
+            'largest-contentful-paint' => 'LCP',
+            'total-blocking-time'      => 'TBT',
+            'cumulative-layout-shift'  => 'CLS',
+            'speed-index'              => 'Speed Index',
+            'server-response-time'     => 'TTFB',
+        ];
+
+        $metrics       = [];
+        $metric_errors = [];
+        foreach ($metric_ids as $id => $name) {
+            if (empty($audits[$id])) {
+                continue;
+            }
+            // isset + !== '' vì CLS có thể là "0" (empty() coi là rỗng).
+            if (isset($audits[$id]['displayValue']) && $audits[$id]['displayValue'] !== '') {
+                $metrics[$name] = $audits[$id]['displayValue'];
+            } elseif (!empty($audits[$id]['errorMessage']) && $id !== 'server-response-time') {
+                $metric_errors[$name] = $audits[$id]['errorMessage'];
+            }
+        }
+
+        // Gợi ý có thời gian tiết kiệm lớn nhất.
+        $opportunities = [];
+        foreach ($audits as $audit) {
+            $savings = $audit['details']['overallSavingsMs'] ?? 0;
+            // Chỉ lấy audit chưa đạt (score < 0.9); audit đã đạt vẫn có thể mang savings > 0.
+            $passed = isset($audit['score']) && $audit['score'] !== null && $audit['score'] >= 0.9;
+            if (($audit['details']['type'] ?? '') === 'opportunity' && $savings > 0 && !$passed) {
+                $opportunities[] = [
+                    'ms'    => $savings,
+                    'title' => $audit['title'] ?? '',
+                ];
+            }
+        }
+        usort($opportunities, function ($a, $b) {
+            return $b['ms'] <=> $a['ms'];
+        });
+        $opportunities = array_map(function ($op) {
+            return sprintf('%s (save ~%.2fs)', $op['title'], $op['ms'] / 1000);
+        }, array_slice($opportunities, 0, 5));
+
+        // Field data (CrUX): chỉ có khi site đủ traffic.
+        $field_parts = [];
+        $field       = $json['loadingExperience']['metrics'] ?? [];
+        if (isset($field['LARGEST_CONTENTFUL_PAINT_MS']['percentile'])) {
+            $field_parts[] = sprintf('LCP %.1fs', $field['LARGEST_CONTENTFUL_PAINT_MS']['percentile'] / 1000);
+        }
+        if (isset($field['INTERACTION_TO_NEXT_PAINT']['percentile'])) {
+            $field_parts[] = 'INP ' . (int) $field['INTERACTION_TO_NEXT_PAINT']['percentile'] . 'ms';
+        }
+        if (isset($field['CUMULATIVE_LAYOUT_SHIFT_SCORE']['percentile'])) {
+            $field_parts[] = sprintf('CLS %.2f', $field['CUMULATIVE_LAYOUT_SHIFT_SCORE']['percentile'] / 100);
+        }
+
+        return [
+            'score'         => $score,
+            'metrics'       => $metrics,
+            'metric_errors' => $metric_errors,
+            'opportunities' => $opportunities,
+            'field'         => implode(', ', $field_parts),
+        ];
+    }
+
+    /**
+     * Chuỗi so sánh với lần đo trước, ví dụ " [↑4 so với 2026-11-26]".
+     */
+    private function score_trend($strategy, $score, $previous)
+    {
+        $prev_score = $previous[$strategy]['score'] ?? null;
+        if ($score === null || $prev_score === null) {
+            return '';
+        }
+
+        $diff = $score - (int) $prev_score;
+        $date = substr($previous['date'] ?? '', 0, 10);
+        $sign = $diff > 0 ? "↑{$diff}" : ($diff < 0 ? '↓' . abs($diff) : '=');
+
+        return " [{$sign} so với {$date}: {$prev_score}]";
+    }
+
+    private function format_speed_summary($label, array $data)
+    {
+        $score = $data['score'] === null ? 'n/a' : "{$data['score']}/100";
+
+        $parts = [];
+        foreach (['LCP', 'FCP', 'TBT', 'CLS', 'Speed Index'] as $name) {
+            if (isset($data['metrics'][$name])) {
+                $parts[] = "{$name} {$data['metrics'][$name]}";
+            }
+        }
+
+        return "{$label}: {$score}" . (!empty($parts) ? ' (' . implode(', ', $parts) . ')' : '');
     }
 
     function check_broken_links()
@@ -234,7 +460,6 @@ class Month
         $posts = get_posts($args);
 
         $broken_links = [];
-        $result = [];
         $seen = [];
         $message = '';
 
@@ -272,37 +497,53 @@ class Month
             }
         }
 
+        // Dùng maintenance's /api/fetch?content=head để check HTTP status của link ngoài (có retry/timeout
+        // sẵn), thay vì wp_remote_head() không timeout. Nếu Maintenance API URL bị tắt hẳn (lưu rỗng có
+        // chủ đích), fallback nguyên cách cũ (wp_remote_head trực tiếp) để không mất tính năng.
+        $maintenance_options = get_option('maintenance_options', []);
+        $maintenance_ok = array_key_exists('maintenance_api_url', $maintenance_options)
+            ? !empty(trim($maintenance_options['maintenance_api_url']))
+            : true; // chưa từng lưu setting → dùng URL mặc định public (xem EST_MAINTENANCE_API_URL_DEFAULT)
+
         foreach ($broken_links as $item) {
             $url = $item['url'];
-            if (!isset($seen[$url])) {
-                $a = [];
+            if (isset($seen[$url])) {
+                continue;
+            }
+            $seen[$url] = true;
 
-                if ($item['type'] === 'external' && $item['status'] === 'valid') {
-                    $response = wp_remote_head($url);
+            if ($item['type'] === 'external' && $item['status'] === 'valid') {
+                if ($maintenance_ok) {
+                    $res = est_maintenance_api_get('/api/fetch', ['url' => $url]);
+
+                    if (!$res['ok']) {
+                        $message .= "- (error) $url found on page {$item['permalink']}: {$res['error']}\n";
+                        continue;
+                    }
+
+                    $code = (int) ($res['data']['status'] ?? 0);
+                    if (!empty($res['data']['error'])) {
+                        $message .= "- (error) $url found on page {$item['permalink']}: {$res['data']['error']}\n";
+                        continue;
+                    }
+                } else {
+                    $response = wp_remote_head($url, ['timeout' => 15]);
 
                     if (is_wp_error($response)) {
-                        $a =  [
-                            'status' => 'error',
-                            'code'   => 0,
-                            'message' => $response->get_error_message(),
-                        ];
+                        $message .= "- (error) $url found on page {$item['permalink']}: " . $response->get_error_message() . "\n";
+                        continue;
                     }
 
-                    $code = wp_remote_retrieve_response_code($response);
-
-                    if (in_array($code, [401, 403])) {
-                        $message .= "- (HTTP $code) $url found on page {$item['permalink']} \n";
-                    } else if ($code == 404) {
-                        $message .= "- (HTTP $code) $url found on page {$item['permalink']} (HTTP $code)\n";
-                    } else if ($code >= 500) {
-                        $message .= "- (HTTP $code) $url found on page {$item['permalink']} (HTTP $code)\n";
-                    }
-                } else if ($item['type'] === 'external' && $item['status'] === 'invalid') {
-                    $message .= "- (HTTP) $url found on page {$item['permalink']}\n";
+                    $code = (int) wp_remote_retrieve_response_code($response);
                 }
 
-                $seen[$url] = true;
-                $result[] = $a;
+                if (in_array($code, [401, 403], true)) {
+                    $message .= "- (HTTP $code) $url found on page {$item['permalink']} \n";
+                } elseif ($code === 404 || $code >= 500) {
+                    $message .= "- (HTTP $code) $url found on page {$item['permalink']} (HTTP $code)\n";
+                }
+            } elseif ($item['type'] === 'external' && $item['status'] === 'invalid') {
+                $message .= "- (HTTP) $url found on page {$item['permalink']}\n";
             }
         }
 
@@ -414,59 +655,44 @@ class Month
         ];
 
         $sitemap_url = $sitemaps[$active_seo] ?? null;
-        $check_url  = 'http://maintenance.dev.enosta.com/handle.php?content=head&action=' . urlencode($sitemap_url);
 
-        // Check sitemap URL
-        $response = wp_remote_get($check_url, [
-            'timeout' => 200,
-            'headers' => [
-                'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-                'Accept'     => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            ],
-            'sslverify' => false,
-        ]);
+        // Check sitemap URL qua maintenance's /api/fetch?content=head (chỉ lấy <head>).
+        $res = est_maintenance_api_get('/api/fetch', ['url' => $sitemap_url, 'content' => 'head']);
 
-        if (is_wp_error($response)) {
-            $message .= " Failed to fetch sitemap: " . $response->get_error_message() . "\n";
+        if (!$res['ok'] && $res['error'] === 'not_configured') {
+            $message .= "- Maintenance API URL chưa được cấu hình (Settings), bỏ qua check sitemap/tracking.\n";
+            $errs[] = 'maintenance_not_configured';
+        } elseif (!$res['ok']) {
+            $message .= " Failed to fetch sitemap: " . $res['error'] . "\n";
             $errs[] = 'sitemap_fetch_error';
         } else {
-            $body = wp_remote_retrieve_body($response);
-            $data = json_decode($body, true);
+            $fetch = $res['data'];
 
-            if (isset($data['status']) && $data['status'] == 200) {
+            if (empty($fetch['error']) && (int) ($fetch['status'] ?? 0) === 200) {
                 $message .= "- Sitemap is accessible: " . $sitemap_url . "\n";
             } else {
-                $message .= "- Sitemap is not accessible: " . $sitemap_url . "\n";
+                $message .= "- Sitemap is not accessible: " . $sitemap_url . " (HTTP " . ($fetch['status'] ?? 'n/a') . ($fetch['error'] ? ', ' . $fetch['error'] : '') . ")\n";
                 $errs[] = 'sitemap_not_accessible';
             }
         }
 
         $site_url = home_url('/');
-        $check_url  = 'http://maintenance.dev.enosta.com/handle.php?action=' . urlencode($site_url);
-
-        $response = wp_remote_get($check_url, [
-            'timeout' => 200,
-            'headers' => [
-                'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-                'Accept'     => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            ],
-            'sslverify' => false,
-        ]);
-
+        $res = est_maintenance_api_get('/api/fetch', ['url' => $site_url]);
 
         $message .= "SEO & Analytics Check Results:\n";
 
-        if (is_wp_error($response)) {
-            $message .= "- Failed to fetch site URL: " . $response->get_error_message() . "\n";
+        if (!$res['ok'] && $res['error'] === 'not_configured') {
+            // Đã báo ở bước sitemap phía trên; không lặp lại lỗi.
+        } elseif (!$res['ok']) {
+            $message .= "- Failed to fetch site URL: " . $res['error'] . "\n";
             $errs[] = 'site_fetch_error';
         } else {
-            $body = wp_remote_retrieve_body($response);
-            $data = json_decode($body, true);
+            $fetch = $res['data'];
 
             // check GA code, Search Console verification
-            if (isset($data['status']) && $data['status'] == 200) {
+            if (empty($fetch['error']) && (int) ($fetch['status'] ?? 0) === 200) {
                 // Further checks can be implemented here
-                $html = $data['data'];
+                $html = $fetch['data'] ?? '';
 
                 $checks = [
                     'ga4' => [

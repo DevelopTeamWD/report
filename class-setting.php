@@ -31,6 +31,8 @@ add_action('admin_init', function () {
                     'api_hook'  => $api_hook,
                     'token'     => $token,
                     'language'   => sanitize_textarea_field($options['language'] ?? ''),
+                    // URL gốc của app "maintenance" (Next.js) dùng để check speed/SEO/broken links.
+                    'maintenance_api_url' => esc_url_raw(trim($options['maintenance_api_url'] ?? '')),
                 ];
             },
             'default' => [],
@@ -159,10 +161,11 @@ add_action('admin_menu', function () {
 
                         <tr>
                             <th scope="row">
-                                <label for="member">Test today</label>
+                                <label for="member">Fake today</label>
                             </th>
                             <td>
                                 <input type="text" name="maintenance_options[test]" value="<?php echo esc_attr($options['test'] ?? ''); ?>" class="regular-text" placeholder="Y-m-d" />
+                                <p class="description">Hãy điền các ngày thứ 5 trong tháng để test chức năng này. Trường này đang fake ngày hiện tại là ngày được setup</p>
                             </td>
                         </tr>
 
@@ -181,6 +184,16 @@ add_action('admin_menu', function () {
                             </th>
                             <td>
                                 <input type="password" name="maintenance_options[token]" value="" autocomplete="new-password" class="regular-text" placeholder="<?php echo !empty($options['token']) ? 'Saved (leave blank to keep)' : 'Enter token'; ?>" />
+                            </td>
+                        </tr>
+
+                        <tr>
+                            <th scope="row">
+                                <label for="member">Maintenance API URL</label>
+                            </th>
+                            <td>
+                                <input type="url" name="maintenance_options[maintenance_api_url]" value="<?php echo esc_attr($options['maintenance_api_url'] ?? EST_MAINTENANCE_API_URL_DEFAULT); ?>" class="regular-text" placeholder="<?php echo esc_attr(EST_MAINTENANCE_API_URL_DEFAULT); ?>" />
+
                             </td>
                         </tr>
 
@@ -338,6 +351,63 @@ add_action('admin_menu', function () {
                 });
             </script>
 
+
+            <div id="speed-history" style="background-color: #fff;padding: 12px;border-radius: 4px; margin-bottom: 1rem;">
+                <h3>Speed history <small style="font-weight:normal;color:#777;">(PageSpeed Insights, 24 lần gần nhất)</small></h3>
+                <?php
+                $speed_history = get_option('maintenance_speed_history', []);
+                $speed_history = is_array($speed_history) ? array_reverse($speed_history) : [];
+
+                $speed_cell = function ($row) {
+                    if (empty($row)) {
+                        return '<span style="color:#999;">-</span>';
+                    }
+                    if ($row['score'] === null) {
+                        return '<span style="color:#b32d2e;">' . esc_html($row['error'] ?: 'n/a') . '</span>';
+                    }
+                    $score = (int) $row['score'];
+                    $color = $score >= 90 ? '#1a7f37' : ($score >= 50 ? '#bd8600' : '#b32d2e');
+                    $metrics = [];
+                    foreach (['LCP', 'TBT', 'CLS'] as $name) {
+                        if (isset($row['metrics'][$name])) {
+                            $metrics[] = $name . ' ' . $row['metrics'][$name];
+                        }
+                    }
+                    $html = '<strong style="color:' . esc_attr($color) . ';">' . $score . '</strong>';
+                    if ($metrics) {
+                        $html .= ' <small style="color:#50575e;">' . esc_html(implode(', ', $metrics)) . '</small>';
+                    }
+                    if (!empty($row['error'])) {
+                        $html .= '<br><small style="color:#b32d2e;">' . esc_html($row['error']) . '</small>';
+                    }
+                    return $html;
+                };
+                ?>
+                <table class="widefat fixed striped">
+                    <thead>
+                        <tr>
+                            <th width="18%">Date (VN)</th>
+                            <th>Mobile</th>
+                            <th>Desktop</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php if (empty($speed_history)) : ?>
+                            <tr>
+                                <td colspan="3" style="text-align:center;">Chưa có lần đo nào.</td>
+                            </tr>
+                        <?php else : ?>
+                            <?php foreach ($speed_history as $row) : ?>
+                                <tr>
+                                    <td><?php echo esc_html($row['date'] ?? ''); ?></td>
+                                    <td><?php echo $speed_cell($row['mobile'] ?? null); ?></td>
+                                    <td><?php echo $speed_cell($row['desktop'] ?? null); ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
 
             <div id="backup" style="background-color: #fff;padding: 12px;border-radius: 4px;">
                 <h3>Backups</h3>

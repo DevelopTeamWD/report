@@ -131,3 +131,6 @@ build
 .strapi-cloud.json
 
 .vscode
+
+# Local PageSpeed test page (contains API key)
+speed-test.html

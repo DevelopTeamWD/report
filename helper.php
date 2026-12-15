@@ -1,6 +1,63 @@
 <?php
 
 /**
+ * Gọi API của app "maintenance" (Next.js, d:\develop\maintenance). URL gốc được cấu hình ở
+ * Settings → Maintenance API URL (Tools → EST Maintenance), mặc định là deployment public
+ * EST_MAINTENANCE_API_URL_DEFAULT, không cần API key. Nếu URL bị tắt (lưu rỗng có chủ đích),
+ * trả về ['ok' => false, 'error' => 'not_configured'] để các hàm check_* có thể bỏ qua êm.
+ *
+ * @param string $path  đường dẫn route, ví dụ '/api/' hoặc '/api/check/broken-links'
+ * @param array  $query tham số query, ví dụ ['url' => home_url('/')]
+ * @param array  $args  override cho wp_remote_get (timeout, ...)
+ * @return array ['ok' => bool, 'status' => int, 'data' => array|null, 'error' => string]
+ */
+function est_maintenance_api_get($path, $query = [], $args = [])
+{
+    $options = get_option('maintenance_options', []);
+    $saved   = trim($options['maintenance_api_url'] ?? '');
+
+    // Chưa từng lưu setting (site mới) → dùng URL mặc định public.
+    // Lưu setting với giá trị rỗng có chủ đích ('') → tắt hẳn các tính năng gọi maintenance.
+    $base = array_key_exists('maintenance_api_url', $options)
+        ? $saved
+        : EST_MAINTENANCE_API_URL_DEFAULT;
+
+    if (empty($base)) {
+        return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'not_configured'];
+    }
+
+    $endpoint = rtrim($base, '/') . $path;
+    if (!empty($query)) {
+        $endpoint = add_query_arg(array_map('rawurlencode', $query), $endpoint);
+    }
+
+    $response = wp_remote_get($endpoint, array_merge([
+        'timeout'   => 120,
+        'headers'   => ['Accept' => 'application/json'],
+        'sslverify' => true,
+    ], $args));
+
+    if (is_wp_error($response)) {
+        return ['ok' => false, 'status' => 0, 'data' => null, 'error' => $response->get_error_message()];
+    }
+
+    $status = (int) wp_remote_retrieve_response_code($response);
+    $body   = wp_remote_retrieve_body($response);
+    $data   = json_decode($body, true);
+
+    if ($status < 200 || $status >= 300) {
+        $message = is_array($data) && !empty($data['message']) ? $data['message'] : ('HTTP ' . $status);
+        return ['ok' => false, 'status' => $status, 'data' => $data, 'error' => $message];
+    }
+
+    if (!is_array($data)) {
+        return ['ok' => false, 'status' => $status, 'data' => null, 'error' => 'Invalid JSON response'];
+    }
+
+    return ['ok' => true, 'status' => $status, 'data' => $data, 'error' => ''];
+}
+
+/**
  * Get scheduled
  */
 function est_get_schedule()

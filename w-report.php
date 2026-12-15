@@ -17,6 +17,7 @@ define('EST_WF_SCAN_STALE', 15 * MINUTE_IN_SECONDS);
 define('EST_WF_SCAN_TIMEOUT', 2 * HOUR_IN_SECONDS);
 define('EST_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('EST_PLUGIN_PATH', plugin_dir_path(__FILE__));
+define('EST_MAINTENANCE_API_URL_DEFAULT', 'https://enosta-tool.vercel.app');
 
 require_once plugin_dir_path(__FILE__) . 'class-scan.php';
 require_once plugin_dir_path(__FILE__) . 'helper.php';
