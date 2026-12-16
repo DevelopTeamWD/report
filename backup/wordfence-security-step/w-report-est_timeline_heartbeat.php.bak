@@ -1,0 +1,46 @@
+/**
+ * Dòng "nhịp tim" cho tác vụ chờ lặp lại (ví dụ đợi Wordfence scan).
+ * Thay vì thêm dòng mới mỗi lần, cập nhật lại dòng cuối (giờ, số lần kiểm tra, thời gian đã chờ)
+ * để timeline luôn cho thấy job còn sống.
+ */
+function est_timeline_heartbeat($key, $label)
+{
+    $items = get_option('maintenance_timeline', []);
+    if (!is_array($items)) {
+        $items = [];
+    }
+
+    $now   = current_time('timestamp');
+    $start = get_option('maintenance_time_start');
+    $end   = get_option('maintenance_time_end');
+
+    $elapsed   = $start ? max(0, $now - strtotime($start)) : 0;
+    $remaining = $end ? max(0, strtotime($end) - $now) : 0;
+
+    $last_index = empty($items) ? null : array_key_last($items);
+    $count      = 1;
+
+    if ($last_index !== null && ($items[$last_index]['key'] ?? '') === $key) {
+        $count = (int) ($items[$last_index]['count'] ?? 1) + 1;
+    } else {
+        $items[] = [];
+        $last_index = array_key_last($items);
+    }
+
+    $items[$last_index] = [
+        'key'     => $key,
+        'count'   => $count,
+        'time'    => est_vn_now(),
+        'level'   => 'info',
+        'message' => sprintf(
+            '%s (kiểm tra lần %d, đã chờ %ds, hết thời gian chờ sau %ds)',
+            $label,
+            $count,
+            $elapsed,
+            $remaining
+        ),
+    ];
+
+    update_option('maintenance_timeline', array_slice($items, -200), false);
+}
+

@@ -22,7 +22,11 @@ class Lp_Report_Updater
         $this->plugin_basename = plugin_basename($this->plugin_file);
         $this->update_url      = 'https://raw.githubusercontent.com/DevelopTeamWD/report/refs/heads/main/update-info.json';
 
-        $plugin_data = get_plugin_data($plugin_file);
+        // $markup=false, $translate=false: chỉ cần số Version, không cần markup/dịch.
+        // get_plugin_data() với $translate=true (mặc định) gọi translate() nội bộ, trigger
+        // "_load_textdomain_just_in_time" — lỗi này xảy ra vì updater được khởi tạo trên
+        // plugins_loaded, sớm hơn init (thời điểm WordPress khuyến nghị load textdomain).
+        $plugin_data = get_plugin_data($plugin_file, false, false);
         $this->current_version = $plugin_data['Version'];
         $this->slug = dirname($this->plugin_basename);
 

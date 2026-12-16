@@ -1,0 +1,65 @@
+/**
+ * CHECK scan DONE – chạy lại mỗi 10 giây
+ */
+add_action('est_scan_monitor', 'est_scan_done');
+function est_scan_done()
+{
+    est_register_fatal_logger();
+
+    $end_time = get_option('maintenance_time_end');
+    if ($end_time) {
+        $current_time = current_time('timestamp');
+        $end_timestamp = strtotime($end_time);
+
+        // Nếu quá thời gian cho phép thì phản hồi không cần scan nữa
+        if ($current_time > $end_timestamp) {
+            wp_clear_scheduled_hook('est_scan_monitor');
+            est_timeline('Quá thời gian chờ scan, lấy kết quả hiện có', 'error');
+            est_check_security(true);
+            $is_scan = est_get_schedule();
+
+            // Gửi về lark nếu là weekly
+            $type = $is_scan['type'];
+            if ($type === 'weekly') {
+                est_report();
+            }
+
+            // Tiếp tục xử lý cho monthly
+            if ($type === 'monthly') {
+                $month = new Month();
+                $month->run();
+            }
+            return;
+        }
+    }
+
+    // scan đang chạy
+    if (wfScanner::shared()->isRunning()) {
+        error_log('[EST] Scan running – check again in 10s');
+        est_timeline_heartbeat('scan_wait', 'Đang quét, kiểm tra lại sau 10 giây');
+        wp_schedule_single_event(time() + 10, 'est_scan_monitor');
+        spawn_cron();
+        return;
+    }
+
+    // ✅ DONE
+    wp_clear_scheduled_hook('est_scan_monitor');
+
+    est_timeline('Wordfence quét xong, đang đọc kết quả');
+
+    // Get issues
+    est_check_security();
+
+    $is_scan = est_get_schedule();
+
+    $type = $is_scan['type'];
+    if ($type === 'weekly') {
+        est_report();
+    }
+
+    if ($type === 'monthly') {
+        $month = new Month();
+        $month->run();
+    }
+}
+

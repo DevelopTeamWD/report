@@ -1,0 +1,61 @@
+/**
+ * Scan malware
+ */
+function est_check_security($error = false)
+{
+    require_once ABSPATH . 'wp-admin/includes/plugin.php';
+    $plugin_file = 'wordfence/wordfence.php';
+
+    $message = '';
+
+    if (!file_exists(WP_PLUGIN_DIR . '/' . $plugin_file)) {
+
+        $results = [
+            'status' => false,
+            'message' => "- Wordfence plugin is not installed"
+        ];
+    } elseif (!is_plugin_active($plugin_file)) {
+
+        $results = [
+            'status' => false,
+            'message' => "- Wordfence plugin is installed but not activated"
+        ];
+    } else {
+
+        $issues = new wfIssues();
+        $logs = $issues->getIssues();
+
+        foreach ($logs as $items) {
+            foreach ($items as $issue) {
+                if ($issue['type'] == 'skippedPaths') {
+                    continue;
+                }
+                if (!stripos($issue['shortMsg'], 'debug.log') === false) {
+                    continue;
+                }
+                if (!empty($issue['shortMsg'])) {
+                    // Ghi kèm file bị ảnh hưởng (nếu Wordfence có) để biết lỗi nằm ở đâu.
+                    $file = $issue['data']['file'] ?? '';
+                    $message .= "- [{$issue['type']}] {$issue['shortMsg']}" . ($file ? " ({$file})" : '') . "\n";
+                }
+            }
+        }
+
+        if ($error) {
+            $message = "- Scan did not finish within the wait time, results may be incomplete\n" . $message;
+        }
+
+        $results = [
+            'status' => empty($message) ? true : false,
+            'message' => $message ?: "- No security issue detected"
+        ];
+    }
+
+    est_add_maintenance_step(
+        'check_security',
+        $results['status'],
+        $results['message'],
+        'Check security'
+    );
+}
+

@@ -14,9 +14,8 @@ class EST_SecurityEngine
         wfUtils::clearScanLock();
 
         try {
+            est_timeline('Khởi động Wordfence scan');
             wfScanEngine::startScan();
-
-            error_log('Start wfScanEngine::startScan');
 
             // Create start time if not exists
             $start_time = get_option('maintenance_time_start');
