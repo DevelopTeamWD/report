@@ -1,0 +1,30 @@
+function est_start_scan()
+{
+
+    $schedule = est_get_schedule();
+
+    if (empty($schedule)) return;
+
+    // Chỉ xóa timeline/log cũ khi hôm nay thật sự là ngày bảo trì.
+    est_timeline_reset();
+    update_option('maintenance_step_started', [], false);
+    update_option('maintenance_time_run_start', time(), false);
+    update_option('maintenance_speed_history', [], false);
+    est_register_fatal_logger();
+
+    est_timeline(
+        'Cron kích hoạt: bắt đầu bảo trì ' . ($schedule['type'] === 'monthly' ? 'tháng' : 'hằng tuần'),
+        'info',
+        false,
+        [
+            'Site: ' . home_url('/'),
+            'WordPress ' . get_bloginfo('version') . ', PHP ' . PHP_VERSION,
+            'Memory limit: ' . ini_get('memory_limit') . ', max_execution_time: ' . ini_get('max_execution_time') . 's',
+        ]
+    );
+
+    est_timeline('Dừng scan Wordfence cũ (nếu có)');
+    wordfence::ajax_killScan_callback();
+
+    update_option('maintenance_log', [
+        'action'   => $schedule['type'], // weekly | monthly

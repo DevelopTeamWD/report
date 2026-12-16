@@ -19,11 +19,15 @@ define('EST_PLUGIN_URL', plugin_dir_url(__FILE__));
 define('EST_PLUGIN_PATH', plugin_dir_path(__FILE__));
 define('EST_MAINTENANCE_API_URL_DEFAULT', 'https://enosta-tool.vercel.app');
 
-require_once plugin_dir_path(__FILE__) . 'class-scan.php';
 require_once plugin_dir_path(__FILE__) . 'helper.php';
 require_once plugin_dir_path(__FILE__) . 'class-plugins.php';
 require_once plugin_dir_path(__FILE__) . 'class-setting.php';
 require_once  plugin_dir_path(__FILE__)  . 'class-plugin-updater.php';
+
+// Trang admin "chạy thử" module quét malware tự viết. KHÔNG đụng tới check_speed,
+// check_broken_links, check_seo_analytics hay bất kỳ step/cron weekly-monthly nào — xem
+// comment đầu file malware-scan/admin-test-page.php để biết phạm vi cô lập cụ thể.
+require_once plugin_dir_path(__FILE__) . 'malware-scan/admin-test-page.php';
 
 /**
  * 🔥 Run when plugin is ACTIVATED
@@ -69,6 +73,18 @@ function est_redirect_after_activation()
  * 
  */
 register_activation_hook(__FILE__, 'est_create_backup_table');
+// Bump mỗi khi schema của maintenance_logs/maintenance_backups đổi, để est_maybe_upgrade_db()
+// chạy lại dbDelta() trên các site đã cài từ trước (không chỉ lúc activate plugin lần đầu).
+define('EST_DB_SCHEMA_VERSION', 2);
+add_action('plugins_loaded', 'est_maybe_upgrade_db');
+function est_maybe_upgrade_db()
+{
+    if ((int) get_option('est_db_schema_version', 0) >= EST_DB_SCHEMA_VERSION) {
+        return;
+    }
+    est_create_backup_table();
+    update_option('est_db_schema_version', EST_DB_SCHEMA_VERSION, false);
+}
 function est_create_backup_table()
 {
     global $wpdb;
@@ -88,28 +104,46 @@ function est_create_backup_table()
     ) $charset_collate;";
     dbDelta($sql_backups);
 
+    // `step` (key ổn định: speed, broken_links, permission...) và `message` (chi tiết kết quả,
+    // ví dụ điểm PageSpeed mobile/desktop) được thêm cho mọi step ghi log, không chỉ Speed.
+    // dbDelta tự ALTER thêm cột này trên các site đã có bảng maintenance_logs từ trước.
     $table_logs = $wpdb->prefix . 'maintenance_logs';
     $sql_logs = "CREATE TABLE $table_logs (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        step VARCHAR(50) DEFAULT '',
         action VARCHAR(255) NOT NULL,
         status VARCHAR(20) DEFAULT 'success',
+        message LONGTEXT NULL,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (id),
         KEY idx_status (status),
+        KEY idx_step (step),
         KEY idx_created_at (created_at)
     ) $charset_collate;";
     dbDelta($sql_logs);
 }
 
-function est_add_log($action, $status = 'success')
+/**
+ * Ghi 1 dòng vào bảng {prefix}maintenance_logs — cùng bảng mà các step bảo trì khác
+ * (permission, clean_database, update_plugin...) đang dùng.
+ *
+ * @param string $action  Tiêu đề ngắn hiển thị trong log (bắt buộc, giữ tương thích với các
+ *                        lệnh gọi est_add_log($action, $status) có sẵn).
+ * @param string $status  success | error
+ * @param string $message Chi tiết đầy đủ của lần ghi (tùy chọn); rỗng nếu không truyền.
+ * @param string $step    Key ổn định của step (speed, broken_links...), rỗng nếu không truyền.
+ */
+function est_add_log($action, $status = 'success', $message = '', $step = '')
 {
     global $wpdb;
 
     $table = $wpdb->prefix . 'maintenance_logs';
 
     $data = array(
-        'action' => $action,
-        'status' => $status
+        'step'    => $step,
+        'action'  => $action,
+        'status'  => $status,
+        'message' => $message,
     );
 
     return $wpdb->insert($table, $data);
@@ -412,52 +446,6 @@ function est_timeline($message, $level = 'info', $dedupe = false, $details = [])
     update_option('maintenance_timeline', array_slice($items, -200), false);
 }
 
-/**
- * Dòng "nhịp tim" cho tác vụ chờ lặp lại (ví dụ đợi Wordfence scan).
- * Thay vì thêm dòng mới mỗi lần, cập nhật lại dòng cuối (giờ, số lần kiểm tra, thời gian đã chờ)
- * để timeline luôn cho thấy job còn sống.
- */
-function est_timeline_heartbeat($key, $label)
-{
-    $items = get_option('maintenance_timeline', []);
-    if (!is_array($items)) {
-        $items = [];
-    }
-
-    $now   = current_time('timestamp');
-    $start = get_option('maintenance_time_start');
-    $end   = get_option('maintenance_time_end');
-
-    $elapsed   = $start ? max(0, $now - strtotime($start)) : 0;
-    $remaining = $end ? max(0, strtotime($end) - $now) : 0;
-
-    $last_index = empty($items) ? null : array_key_last($items);
-    $count      = 1;
-
-    if ($last_index !== null && ($items[$last_index]['key'] ?? '') === $key) {
-        $count = (int) ($items[$last_index]['count'] ?? 1) + 1;
-    } else {
-        $items[] = [];
-        $last_index = array_key_last($items);
-    }
-
-    $items[$last_index] = [
-        'key'     => $key,
-        'count'   => $count,
-        'time'    => est_vn_now(),
-        'level'   => 'info',
-        'message' => sprintf(
-            '%s (kiểm tra lần %d, đã chờ %ds, hết thời gian chờ sau %ds)',
-            $label,
-            $count,
-            $elapsed,
-            $remaining
-        ),
-    ];
-
-    update_option('maintenance_timeline', array_slice($items, -200), false);
-}
-
 function est_timeline_reset()
 {
     update_option('maintenance_timeline', [], false);
@@ -498,36 +486,6 @@ function est_finish_run()
 }
 
 /**
- * Trả về một dòng timeline tạm khi lần chạy đang diễn ra và Wordfence đang quét.
- *
- * @return array|null
- */
-function est_live_scan_item()
-{
-    $log = est_get_maintenance_log();
-    if (($log['status'] ?? '') !== 'running' || !class_exists('wfScanner')) {
-        return null;
-    }
-
-    try {
-        if (!wfScanner::shared()->isRunning()) {
-            return null;
-        }
-    } catch (\Throwable $e) {
-        return null;
-    }
-
-    $start   = get_option('maintenance_time_start');
-    $elapsed = $start ? max(0, current_time('timestamp') - strtotime($start)) : 0;
-
-    return [
-        'time'    => est_vn_now(),
-        'level'   => 'info',
-        'message' => sprintf('Wordfence đang quét (đã chạy %ds)...', $elapsed),
-    ];
-}
-
-/**
  * HTML danh sách timeline (dùng cho lần render đầu và AJAX polling).
  */
 function est_render_timeline_html()
@@ -535,13 +493,6 @@ function est_render_timeline_html()
     $items = get_option('maintenance_timeline', []);
     if (!is_array($items)) {
         $items = [];
-    }
-
-    // Dòng "live": đọc trạng thái Wordfence ngay lúc render, không phụ thuộc cron monitor
-    // đã kịp ghi gì vào option hay chưa. Không lưu vào DB.
-    $live = est_live_scan_item();
-    if ($live) {
-        $items[] = $live;
     }
 
     if (empty($items)) {
@@ -601,60 +552,14 @@ require_once plugin_dir_path(__FILE__) . 'class-month.php';
 require_once plugin_dir_path(__FILE__) . 'class-middle-year.php';
 
 /**
- * CHECK scan DONE – chạy lại mỗi 10 giây
+ * Chuyển tiếp sau khi bước check_security xong: weekly gửi báo cáo, monthly chạy tiếp các bước tháng.
+ * Giống phần cuối của est_scan_done() (Wordfence đã bỏ, bản cũ backup ở backup/wordfence-security-step/).
  */
-add_action('est_scan_monitor', 'est_scan_done');
-function est_scan_done()
+function est_security_scan_finish()
 {
-    est_register_fatal_logger();
-
-    $end_time = get_option('maintenance_time_end');
-    if ($end_time) {
-        $current_time = current_time('timestamp');
-        $end_timestamp = strtotime($end_time);
-
-        // Nếu quá thời gian cho phép thì phản hồi không cần scan nữa
-        if ($current_time > $end_timestamp) {
-            wp_clear_scheduled_hook('est_scan_monitor');
-            est_timeline('Quá thời gian chờ scan, lấy kết quả hiện có', 'error');
-            est_check_security(true);
-            $is_scan = est_get_schedule();
-
-            // Gửi về lark nếu là weekly
-            $type = $is_scan['type'];
-            if ($type === 'weekly') {
-                est_report();
-            }
-
-            // Tiếp tục xử lý cho monthly
-            if ($type === 'monthly') {
-                $month = new Month();
-                $month->run();
-            }
-            return;
-        }
-    }
-
-    // scan đang chạy
-    if (wfScanner::shared()->isRunning()) {
-        error_log('[EST] Scan running – check again in 10s');
-        est_timeline_heartbeat('scan_wait', 'Wordfence đang quét, kiểm tra lại sau 10 giây');
-        wp_schedule_single_event(time() + 10, 'est_scan_monitor');
-        spawn_cron();
-        return;
-    }
-
-    // ✅ DONE
-    wp_clear_scheduled_hook('est_scan_monitor');
-
-    est_timeline('Wordfence quét xong, đang đọc kết quả');
-
-    // Get issues
-    est_check_security();
-
     $is_scan = est_get_schedule();
+    $type = $is_scan['type'] ?? '';
 
-    $type = $is_scan['type'];
     if ($type === 'weekly') {
         est_report();
     }
@@ -675,10 +580,13 @@ function est_start_scan()
 
     if (empty($schedule)) return;
 
-    // Chỉ xóa timeline cũ khi hôm nay thật sự là ngày bảo trì.
+    // Chỉ xóa timeline/log cũ khi hôm nay thật sự là ngày bảo trì.
     est_timeline_reset();
     update_option('maintenance_step_started', [], false);
     update_option('maintenance_time_run_start', time(), false);
+    update_option('maintenance_speed_history', [], false);
+    // Dọn lịch kiểm tra Wordfence cũ (nếu còn sót từ phiên bản trước).
+    wp_clear_scheduled_hook('est_scan_monitor');
     est_register_fatal_logger();
 
     est_timeline(
@@ -691,9 +599,6 @@ function est_start_scan()
             'Memory limit: ' . ini_get('memory_limit') . ', max_execution_time: ' . ini_get('max_execution_time') . 's',
         ]
     );
-
-    est_timeline('Dừng scan Wordfence cũ (nếu có)');
-    wordfence::ajax_killScan_callback();
 
     update_option('maintenance_log', [
         'action'   => $schedule['type'], // weekly | monthly

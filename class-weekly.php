@@ -38,15 +38,22 @@ class Weekly
             }
         );
 
-        // Bước 5 là bất đồng bộ: kết quả được ghi khi est_scan_done() đọc xong Wordfence.
-        est_step_begin('check_security', 'Bước 5/5: đang chạy quét bảo mật Wordfence');
-        try {
-            (new EST_SecurityEngine())->scan();
-        } catch (\Throwable $e) {
-            est_timeline('Lỗi khi khởi động Wordfence scan', 'error', false, [
-                sprintf('%s (%s:%d)', $e->getMessage(), str_replace(ABSPATH, '', $e->getFile()), $e->getLine()),
-            ]);
-        }
+        // Bước 5: quét bảo mật bằng module malware-scan/ (mật khẩu admin, so sánh core/plugin
+        // với wordpress.org, quét file lạ/độc). Chạy đồng bộ; xong thì chuyển tiếp (báo cáo/bước tháng).
+        require_once __DIR__ . '/malware-scan/class-security-scan.php';
+
+        est_run_step(
+            'check_security',
+            'Check security',
+            'Bước 5/5: đang quét bảo mật (mật khẩu, file core, plugin, file lạ/độc)',
+            function () {
+                return EST_Security_Scan::run_all(function ($label) {
+                    est_timeline('Quét bảo mật: ' . $label, 'info', true);
+                });
+            }
+        );
+
+        est_security_scan_finish();
     }
 
     function run()

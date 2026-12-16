@@ -1,0 +1,30 @@
+/**
+ * Trả về một dòng timeline tạm khi lần chạy đang diễn ra và Wordfence đang quét.
+ *
+ * @return array|null
+ */
+function est_live_scan_item()
+{
+    $log = est_get_maintenance_log();
+    if (($log['status'] ?? '') !== 'running' || !class_exists('wfScanner')) {
+        return null;
+    }
+
+    try {
+        if (!wfScanner::shared()->isRunning()) {
+            return null;
+        }
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    $start   = get_option('maintenance_time_start');
+    $elapsed = $start ? max(0, current_time('timestamp') - strtotime($start)) : 0;
+
+    return [
+        'time'    => est_vn_now(),
+        'level'   => 'info',
+        'message' => sprintf('Đang quét security (đã chạy %ds)...', $elapsed),
+    ];
+}
+

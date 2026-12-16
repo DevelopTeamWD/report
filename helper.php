@@ -380,7 +380,7 @@ function est_send_test_mail($to, $subject, $message)
     if ($sent) {
         return [
             'status' => true,
-            'message' => "- Email sent successfully"
+            'message' => "- Email đã được gửi thành công"
         ];
     }
 
@@ -391,7 +391,7 @@ function est_send_test_mail($to, $subject, $message)
 
     return [
         'status' => false,
-        'message' => "- Email send failed: {$error_message}"
+        'message' => "- Email đã gửi thất bại: {$error_message}"
     ];
 }
 
@@ -787,7 +787,7 @@ function est_backup_site()
     }
 
     // ===== RETURN RESULT =====
-    $message = "- Backup completed: " . basename($zip_file) . ' (' . size_format(filesize($zip_file)) . ')';
+    $message = "- Đã tạo backup: " . basename($zip_file) . ' (' . size_format(filesize($zip_file)) . ')';
     if (!empty($failed_files)) {
         $message .= "\n- " . count($failed_files) . ' file could not be read and were skipped';
     }
@@ -833,7 +833,7 @@ function est_update_wordpress_core()
     if (empty($updates->updates)) {
         return [
             'status' => true,
-            'message' => "- No update available (current version: {$current_version})"
+            'message' => "- Không có bản cập nhật nào (current version: {$current_version})"
         ];
     }
 
@@ -848,7 +848,7 @@ function est_update_wordpress_core()
     if (!$update) {
         return [
             'status' => true,
-            'message' => "- No update available (current version: {$current_version})"
+            'message' => "- Không có bản cập nhật nào (current version: {$current_version})"
         ];
     }
 
@@ -954,11 +954,11 @@ function est_update_plugins_from_snapshot()
     // Kiểm tra nếu không có plugin nào cần update thì return ngay
     if (empty($snapshot)) {
 
-        est_add_log("No plugin needs update \n {$message_after}", 'error');
+        est_add_log("Không có plugin cần update \n {$message_after}", 'error');
 
         return [
             'status' => true,
-            'message' => "- No plugin needs update \n {$message_after}",
+            'message' => "- Không có plugin cần update \n {$message_after}",
         ];
     }
 
@@ -1131,67 +1131,6 @@ function est_update_plugins_from_snapshot()
         'status' => !empty($update_failed) ? false : true,
         'message' => $message . "\n {$message_after}"
     ];
-}
-
-/**
- * Scan malware
- */
-function est_check_security($error = false)
-{
-    require_once ABSPATH . 'wp-admin/includes/plugin.php';
-    $plugin_file = 'wordfence/wordfence.php';
-
-    $message = '';
-
-    if (!file_exists(WP_PLUGIN_DIR . '/' . $plugin_file)) {
-
-        $results = [
-            'status' => false,
-            'message' => "- Wordfence plugin is not installed"
-        ];
-    } elseif (!is_plugin_active($plugin_file)) {
-
-        $results = [
-            'status' => false,
-            'message' => "- Wordfence plugin is installed but not activated"
-        ];
-    } else {
-
-        $issues = new wfIssues();
-        $logs = $issues->getIssues();
-
-        foreach ($logs as $items) {
-            foreach ($items as $issue) {
-                if ($issue['type'] == 'skippedPaths') {
-                    continue;
-                }
-                if (!stripos($issue['shortMsg'], 'debug.log') === false) {
-                    continue;
-                }
-                if (!empty($issue['shortMsg'])) {
-                    // Ghi kèm file bị ảnh hưởng (nếu Wordfence có) để biết lỗi nằm ở đâu.
-                    $file = $issue['data']['file'] ?? '';
-                    $message .= "- [{$issue['type']}] {$issue['shortMsg']}" . ($file ? " ({$file})" : '') . "\n";
-                }
-            }
-        }
-
-        if ($error) {
-            $message = "- Scan did not finish within the wait time, results may be incomplete\n" . $message;
-        }
-
-        $results = [
-            'status' => empty($message) ? true : false,
-            'message' => $message ?: "- No security issue detected"
-        ];
-    }
-
-    est_add_maintenance_step(
-        'check_security',
-        $results['status'],
-        $results['message'],
-        'Check security'
-    );
 }
 
 /**

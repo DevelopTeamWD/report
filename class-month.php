@@ -2,6 +2,15 @@
 
 class Month
 {
+    /**
+     * Kết quả thô (data.pages[]) của lần gọi /api/check/broken-links gần nhất trong request
+     * này, để check_seo_analytics() liệt kê lại status từng URL trong sitemap mà không phải
+     * crawl toàn site lần thứ hai. Rỗng nếu check_broken_links() chưa chạy hoặc bị lỗi.
+     */
+    private $last_crawl_pages = [];
+
+    /** sitemap_report của lần crawl gần nhất (files[].url = các file sitemap đã đọc). */
+    private $last_sitemap_report = [];
 
     function get_permission_octal($path)
     {
@@ -137,80 +146,63 @@ class Month
         ];
     }
 
+    /**
+     * Xóa thư mục wp-content/cache (cache do các plugin cache/tối ưu tạo ra; plugin tự tạo lại
+     * khi cần). Chỉ xóa đúng thư mục này: bỏ qua nếu là symlink hoặc nằm ngoài wp-content.
+     */
     function optimize_performance()
     {
-        include_once ABSPATH . 'wp-admin/includes/plugin.php';
-        require_once ABSPATH . 'wp-admin/includes/file.php';
+        $content_dir = realpath(WP_CONTENT_DIR);
+        $cache_dir = $content_dir ? $content_dir . DIRECTORY_SEPARATOR . 'cache' : '';
 
-        $plugin = 'autoptimize/autoptimize.php';
-
-        // 1. Check installed
-        $installed_plugins = get_plugins();
-        if (!isset($installed_plugins[$plugin])) {
+        if (!$cache_dir || !file_exists($cache_dir)) {
             return [
-                'status'  => false,
-                'message' => "- Autoptimize plugin is not installed",
+                'status'  => true,
+                'message' => "- Không có Cache",
             ];
         }
 
-        // 2. Check active
-        if (!is_plugin_active($plugin)) {
+        if (is_link($cache_dir) || !is_dir($cache_dir) || realpath($cache_dir) !== $cache_dir) {
+            return [
+                'status'  => false,
+                'message' => "- wp-content/cache là symlink hoặc không hợp lệ, bỏ qua để tránh xóa nhầm",
+            ];
+        }
 
-            $result = activate_plugin($plugin);
+        $files = 0;
+        $failed = [];
 
-            if (is_wp_error($result)) {
-                return [
-                    'status'  => false,
-                    'message' => "- Failed to activate Autoptimize: " . $result->get_error_message(),
-                ];
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($cache_dir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST
+        );
+
+        foreach ($iterator as $item) {
+            $path = $item->getPathname();
+            // Symlink (kể cả tới thư mục) chỉ gỡ liên kết, không đi vào bên trong.
+            $ok = ($item->isDir() && !$item->isLink()) ? @rmdir($path) : @unlink($path);
+            if ($ok) {
+                $files++;
+            } else {
+                $failed[] = str_replace($content_dir . DIRECTORY_SEPARATOR, '', $path);
             }
         }
 
-        $configs = [
-            'autoptimize_cache_clean' => 0,
-            'autoptimize_cache_fallback' => 'on',
-            'autoptimize_cache_nogzip' => 'on',
-            'autoptimize_cdn_url' => '',
-            'autoptimize_css' => 'on',
-            'autoptimize_css_aggregate'  => 'on',
-            'autoptimize_css_datauris'  => 'on',
-            'autoptimize_css_defer'  => '',
-            'autoptimize_css_defer_inline'  => '',
-            'autoptimize_css_exclude'  => ', admin-bar.min.css, dashicons.min.css, wp-content/cache/, wp-content/uploads/',
-            'autoptimize_css_include_inline'  => 'on',
-            'autoptimize_css_inline'  => '',
-            'autoptimize_css_justhead'  => '',
-            'autoptimize_enable_meta_ao_settings'  => 'on',
-            'autoptimize_enable_site_config'  => 'on',
-            'autoptimize_extra_settings'  => 'a:7:{s:31:"autoptimize_extra_radio_field_4";s:1:"1";s:34:"autoptimize_extra_checkbox_field_1";s:1:"1";s:34:"autoptimize_extra_checkbox_field_0";s:1:"1";s:34:"autoptimize_extra_checkbox_field_8";s:1:"1";s:30:"autoptimize_extra_text_field_2";s:0:"";s:30:"autoptimize_extra_text_field_7";s:0:"";s:30:"autoptimize_extra_text_field_3";s:0:"";}',
-            'autoptimize_html'  => 'on',
-            'autoptimize_html_keepcomments'  => 'on',
-            'autoptimize_html_minify_inline'  => 'on',
-            'autoptimize_imgopt_launched'  => 'on',
-            'autoptimize_imgopt_settings'  => 'a:6:{s:31:"autoptimize_imgopt_text_field_6";s:0:"";s:33:"autoptimize_imgopt_select_field_2";s:1:"2";s:35:"autoptimize_imgopt_checkbox_field_4";s:1:"0";s:35:"autoptimize_imgopt_checkbox_field_3";s:1:"1";s:31:"autoptimize_imgopt_text_field_5";s:0:"";s:33:"autoptimize_imgopt_number_field_7";s:1:"2";}',
-            'autoptimize_installed_before_compatibility'  => 'on',
-            'autoptimize_js'  => 'on',
-            'autoptimize_js_aggregate'  => 'on',
-            'autoptimize_js_defer_inline'  => 'on',
-            'autoptimize_js_defer_not_aggregate'  => '',
-            'autoptimize_js_exclude'  => ', wp-includes/js/dist/, wp-includes/js/tinymce/, js/jquery/jquery.min.js',
-            'autoptimize_js_forcehead'  => '',
-            'autoptimize_js_include_inline'  => 'on',
-            'autoptimize_js_justhead'  => '',
-            'autoptimize_js_trycatch'  => '',
-            'autoptimize_minify_excluded'  => 'on',
-            'autoptimize_optimize_checkout'  => '',
-            'autoptimize_optimize_logged'  => 'on',
-            'autoptimize_service_availablity'  => 'a:3:{s:12:"extra_imgopt";a:3:{s:6:"status";s:2:"up";s:5:"hosts";a:1:{i:1;s:28:"https://sp-ao.shortpixel.ai/";}s:16:"launch-threshold";s:4:"4096";}s:7:"critcss";a:2:{s:6:"status";s:2:"up";s:5:"hosts";a:1:{i:1;s:24:"https://criticalcss.com/";}}s:9:"rapidload";a:1:{s:6:"status";s:4:"down";}}',
-        ];
+        $removed_root = empty($failed) && @rmdir($cache_dir);
 
-        if (class_exists('autoptimizeCache')) {
-            autoptimizeCache::clearall();
+        if (!empty($failed)) {
+            return [
+                'status'  => false,
+                'message' => "- Đã xóa {$files} mục trong wp-content/cache nhưng " . count($failed) . " mục không xóa được (quyền file):\n"
+                    . implode("\n", array_map(function ($f) {
+                        return "  - {$f}";
+                    }, array_slice($failed, 0, 20))),
+            ];
         }
 
         return [
             'status'  => true,
-            'message' => "- Autoptimize plugin is installed and active and removed cache",
+            'message' => "- Đã xóa cache",
         ];
     }
 
@@ -244,6 +236,9 @@ class Month
 
         $lines = ["URL: {$url}"];
         $has_score = false;
+        // Dữ liệu ghi vào maintenance_speed_history, đúng cấu trúc mà bảng "Speed history"
+        // (Settings → Tools → EST Maintenance) đang đọc: {score, metrics:{LCP,TBT,CLS}, error}.
+        $history_row = ['mobile' => null, 'desktop' => null];
 
         foreach (['mobile', 'desktop'] as $device) {
             if (isset($data[$device]['performance_score'])) {
@@ -252,30 +247,41 @@ class Month
                 $metrics = $data[$device]['metrics'] ?? [];
 
                 $parts = [];
-                foreach (['lcp', 'tbt', 'cls'] as $key) {
+                $history_metrics = [];
+                foreach (['lcp' => 'LCP', 'tbt' => 'TBT', 'cls' => 'CLS'] as $key => $label) {
                     $display = $metrics[$key]['display_value'] ?? null;
                     if (!empty($display)) {
                         $parts[] = strtoupper($key) . ' ' . $display;
+                        $history_metrics[$label] = $display;
                     }
                 }
 
                 $lines[] = ucfirst($device) . ": {$score}/100" . (!empty($parts) ? ' (' . implode(', ', $parts) . ')' : '');
+                $history_row[$device] = ['score' => $score, 'metrics' => $history_metrics, 'error' => ''];
             } elseif (isset($errors_by_device[$device])) {
-                $lines[] = ucfirst($device) . ': lỗi - ' . ($errors_by_device[$device]['message'] ?? 'unknown error');
+                $error_message = $errors_by_device[$device]['message'] ?? 'unknown error';
+                $lines[] = ucfirst($device) . ': lỗi - ' . $error_message;
+                $history_row[$device] = ['score' => null, 'metrics' => [], 'error' => $error_message];
             }
         }
 
-        if (!$has_score) {
-            return [
-                'status'  => false,
-                'message' => "- " . implode("\n- ", $lines),
-            ];
+        // Giữ tối đa 24 lần đo gần nhất (khớp tiêu đề bảng "Speed history" ở Settings).
+        $history = get_option('maintenance_speed_history', []);
+        if (!is_array($history)) {
+            $history = [];
         }
+        $history[] = ['date' => est_vn_now('Y-m-d H:i'), 'mobile' => $history_row['mobile'], 'desktop' => $history_row['desktop']];
+        update_option('maintenance_speed_history', array_slice($history, -24), false);
 
-        return [
-            'status'  => empty($errors_by_device),
-            'message' => implode("\n", $lines),
-        ];
+        $result = !$has_score
+            ? ['status' => false, 'message' => "- " . implode("\n- ", $lines)]
+            : ['status' => empty($errors_by_device), 'message' => implode("\n", $lines)];
+
+        // Ghi vào {prefix}maintenance_logs, cùng bảng và cùng cách mà các step bảo trì khác
+        // (permission, clean_database...) đang dùng qua est_add_log().
+        est_add_log('Test Speed', $result['status'] ? 'success' : 'error', $result['message'], 'speed');
+
+        return $result;
     }
 
     /**
@@ -448,111 +454,93 @@ class Month
         return "{$label}: {$score}" . (!empty($parts) ? ' (' . implode(', ', $parts) . ')' : '');
     }
 
+    /**
+     * Quét link hỏng bằng API /api/check/broken-links của app "maintenance" (crawl toàn site
+     * theo sitemap + link nội bộ, đồng bộ: gửi request rồi đợi JSON trả về, không stream).
+     * Không còn tự quét nội dung post bằng regex; toàn bộ crawl do maintenance thực hiện.
+     */
     function check_broken_links()
     {
+        $url = home_url('/');
 
-        $args = [
-            'post_type'      => 'any',
-            'post_status'    => 'publish',
-            'posts_per_page' => -1,
-        ];
+        // limit cao để lấy đủ entries sitemap trong report; crawl vẫn đi hết toàn site,
+        // limit chỉ giới hạn số URL liệt kê lại trong sitemap_report/llms_report.
+        $res = est_maintenance_api_get('/api/check/broken-links', ['url' => $url, 'limit' => 500], [
+            // Crawl toàn site có thể lâu; API bên maintenance tự giới hạn timeout, ở đây chỉ nới
+            // thời gian chờ phía WordPress để không cắt ngang trước khi maintenance trả JSON.
+            'timeout' => 300,
+        ]);
 
-        $posts = get_posts($args);
-
-        $broken_links = [];
-        $seen = [];
-        $message = '';
-
-        foreach ($posts as $post) {
-            $content = get_post_field('post_content', $post->ID);
-
-            if (preg_match_all('/<a[^>]*href=["\']([^"\']*)["\'][^>]*>(.*?)<\/a>/i', $content, $matches)) {
-                foreach ($matches[1] as $link) {
-
-                    if (!empty($link)) {
-                        if ($link === '#' || strpos($link, '#') !== false) {
-                            continue;
-                        }
-
-                        // Check if the link is broken (this is a simplified check)
-                        if (strpos($link, home_url()) === 0) {
-                            $broken_links[] = [
-                                'url' => $link,
-                                'post_id' => $post->ID,
-                                'type' => 'internal',
-                                'permalink' => get_permalink($post->ID),
-                            ];
-                        } else {
-
-                            $url = $this->is_valid_url($link);
-                            $broken_links[] = [
-                                'url' => $link,
-                                'type' => 'external',
-                                'status' => $url ? 'valid' : 'invalid',
-                                'permalink' => get_permalink($post->ID),
-                            ];
-                        }
-                    }
-                }
+        if (!$res['ok']) {
+            if ($res['error'] === 'not_configured') {
+                return [
+                    'status'  => true,
+                    'message' => "- Maintenance API URL chưa được cấu hình (Settings), bỏ qua check broken links.",
+                ];
             }
-        }
 
-        // Dùng maintenance's /api/fetch?content=head để check HTTP status của link ngoài (có retry/timeout
-        // sẵn), thay vì wp_remote_head() không timeout. Nếu Maintenance API URL bị tắt hẳn (lưu rỗng có
-        // chủ đích), fallback nguyên cách cũ (wp_remote_head trực tiếp) để không mất tính năng.
-        $maintenance_options = get_option('maintenance_options', []);
-        $maintenance_ok = array_key_exists('maintenance_api_url', $maintenance_options)
-            ? !empty(trim($maintenance_options['maintenance_api_url']))
-            : true; // chưa từng lưu setting → dùng URL mặc định public (xem EST_MAINTENANCE_API_URL_DEFAULT)
-
-        foreach ($broken_links as $item) {
-            $url = $item['url'];
-            if (isset($seen[$url])) {
-                continue;
-            }
-            $seen[$url] = true;
-
-            if ($item['type'] === 'external' && $item['status'] === 'valid') {
-                if ($maintenance_ok) {
-                    $res = est_maintenance_api_get('/api/fetch', ['url' => $url]);
-
-                    if (!$res['ok']) {
-                        $message .= "- (error) $url found on page {$item['permalink']}: {$res['error']}\n";
-                        continue;
-                    }
-
-                    $code = (int) ($res['data']['status'] ?? 0);
-                    if (!empty($res['data']['error'])) {
-                        $message .= "- (error) $url found on page {$item['permalink']}: {$res['data']['error']}\n";
-                        continue;
-                    }
-                } else {
-                    $response = wp_remote_head($url, ['timeout' => 15]);
-
-                    if (is_wp_error($response)) {
-                        $message .= "- (error) $url found on page {$item['permalink']}: " . $response->get_error_message() . "\n";
-                        continue;
-                    }
-
-                    $code = (int) wp_remote_retrieve_response_code($response);
-                }
-
-                if (in_array($code, [401, 403], true)) {
-                    $message .= "- (HTTP $code) $url found on page {$item['permalink']} \n";
-                } elseif ($code === 404 || $code >= 500) {
-                    $message .= "- (HTTP $code) $url found on page {$item['permalink']} (HTTP $code)\n";
-                }
-            } elseif ($item['type'] === 'external' && $item['status'] === 'invalid') {
-                $message .= "- (HTTP) $url found on page {$item['permalink']}\n";
-            }
-        }
-
-        if (empty($message)) {
             return [
-                'status'  => true,
-                'message' => "- No broken links found.",
+                'status'  => false,
+                'message' => "- Không gọi được broken-links qua maintenance: {$res['error']}",
             ];
         }
+
+        $data = $res['data']['data'] ?? [];
+        $pages = $data['pages'] ?? [];
+        $links = $data['links'] ?? [];
+        $summary = $data['summary'] ?? [];
+        $this->last_crawl_pages = $pages;
+        $this->last_sitemap_report = $data['sitemap_report'] ?? [];
+
+        $broken_pages = array_values(array_filter($pages, function ($p) {
+            $status = (int) ($p['final_status'] ?? 0);
+            return $status === 0 || $status >= 400 || !empty($p['error']);
+        }));
+
+        $broken_external = array_values(array_filter($links, function ($l) {
+            return ($l['scope'] ?? '') === 'external' && in_array($l['type'] ?? '', ['broken', 'error'], true);
+        }));
+
+        $lines = ["URL: {$url}"];
+        $lines[] = sprintf(
+            'Đã crawl %d trang, %d liên kết duy nhất.',
+            (int) ($summary['pages']['crawled'] ?? count($pages)),
+            (int) ($summary['links']['unique'] ?? count($links))
+        );
+
+        if (empty($broken_pages) && empty($broken_external)) {
+            $lines[] = '- Không phát hiện trang hoặc liên kết nào bị lỗi.';
+            est_add_log('Check broken links', 'success', implode("\n", $lines), 'broken_links');
+
+            return [
+                'status'  => true,
+                'message' => implode("\n", $lines),
+            ];
+        }
+
+        // Giới hạn 200 dòng mỗi loại để message không phình to bất thường trên site rất lớn;
+        // đây là các URL cần khắc phục nên ưu tiên liệt kê đủ trong phạm vi hợp lý.
+        foreach (array_slice($broken_pages, 0, 200) as $p) {
+            $status = (int) ($p['final_status'] ?? 0);
+            $detail = !empty($p['error']) ? $p['error'] : "HTTP {$status}";
+            $lines[] = "- [Trang] {$p['url']} → {$detail}";
+        }
+        if (count($broken_pages) > 200) {
+            $lines[] = '- … và ' . (count($broken_pages) - 200) . ' trang lỗi khác (xem báo cáo đầy đủ trên maintenance).';
+        }
+
+        foreach (array_slice($broken_external, 0, 200) as $l) {
+            $status = $l['final_status'] ?? $l['status'] ?? null;
+            $detail = !empty($l['error']) ? $l['error'] : 'HTTP ' . ($status ?? 'n/a');
+            $source = $l['source_pages'][0] ?? '';
+            $lines[] = "- [Link ngoài] {$l['url']} → {$detail}" . ($source ? " (trên trang {$source})" : '');
+        }
+        if (count($broken_external) > 200) {
+            $lines[] = '- … và ' . (count($broken_external) - 200) . ' link ngoài hỏng khác (xem báo cáo đầy đủ trên maintenance).';
+        }
+
+        $message = implode("\n", $lines);
+        est_add_log('Check broken links', 'error', $message, 'broken_links');
 
         return [
             'status'  => false,
@@ -612,139 +600,134 @@ class Month
         return true;
     }
 
+    /**
+     * Check SEO & Analytics. Message gồm:
+     * 1. Link sitemap gốc (lấy từ robots.txt hoặc đường dẫn mặc định, không liệt kê sitemap con);
+     * 2. Các trang đang noindex và/hoặc nofollow (dựa trên data.pages[].indexing của lần crawl
+     *    /api/check/broken-links chạy ngay trước đó, nên không crawl lần hai);
+     * 3. Cảnh báo nếu trang chủ chưa có GTM/gtag (chỉ hiện khi thiếu).
+     */
     function check_seo_analytics()
     {
-        include_once ABSPATH . 'wp-admin/includes/plugin.php';
-        $result = [];
-        $message = '';
-        $active_seo = null;
-        $errs = [];
-        $errs_seo = [];
-
-        $seo_plugins = [
-            'yoast' => [
-                'name' => 'Yoast SEO',
-                'file' => 'wordpress-seo/wp-seo.php',
-            ],
-            'rankmath' => [
-                'name' => 'Rank Math',
-                'file' => 'seo-by-rank-math/rank-math.php',
-            ],
-        ];
-
-        foreach ($seo_plugins as $key => $plugin) {
-            if (is_plugin_active($plugin['file'])) {
-                $active_seo = $key;
-                break;
-            }
-        }
-
-        $message .= "SEO Plugins Status:\n";
-
-        if (!$active_seo) {
-            $message .= "- No SEO plugin detected (Yoast / Rank Math)\n";
-            $errs[] = 'no_seo_plugin';
-        } else {
-            $message .= $seo_plugins[$active_seo]['name'] . " is active\n";
-        }
-
-        // 2. CHECK SITEMAP URL
-        $sitemaps = [
-            'yoast'    => home_url('/sitemap_index.xml'),
-            'rankmath' => home_url('/sitemap_index.xml'),
-        ];
-
-        $sitemap_url = $sitemaps[$active_seo] ?? null;
-
-        // Check sitemap URL qua maintenance's /api/fetch?content=head (chỉ lấy <head>).
-        $res = est_maintenance_api_get('/api/fetch', ['url' => $sitemap_url, 'content' => 'head']);
-
-        if (!$res['ok'] && $res['error'] === 'not_configured') {
-            $message .= "- Maintenance API URL chưa được cấu hình (Settings), bỏ qua check sitemap/tracking.\n";
-            $errs[] = 'maintenance_not_configured';
-        } elseif (!$res['ok']) {
-            $message .= " Failed to fetch sitemap: " . $res['error'] . "\n";
-            $errs[] = 'sitemap_fetch_error';
-        } else {
-            $fetch = $res['data'];
-
-            if (empty($fetch['error']) && (int) ($fetch['status'] ?? 0) === 200) {
-                $message .= "- Sitemap is accessible: " . $sitemap_url . "\n";
-            } else {
-                $message .= "- Sitemap is not accessible: " . $sitemap_url . " (HTTP " . ($fetch['status'] ?? 'n/a') . ($fetch['error'] ? ', ' . $fetch['error'] : '') . ")\n";
-                $errs[] = 'sitemap_not_accessible';
-            }
-        }
-
         $site_url = home_url('/');
-        $res = est_maintenance_api_get('/api/fetch', ['url' => $site_url]);
+        $pages = $this->last_crawl_pages;
+        $errs = [];
+        $lines = ["URL: {$site_url}"];
 
-        $message .= "SEO & Analytics Check Results:\n";
+        // 1. Link sitemap gốc (file đầu tiên maintenance đọc được, ví dụ sitemap_index.xml);
+        // không liệt kê các sitemap con.
+        $sitemap_urls = [];
+        $root_sitemap = $this->last_sitemap_report['url'] ?? ($this->last_sitemap_report['files'][0]['url'] ?? '');
+        if (!empty($root_sitemap)) {
+            $sitemap_urls[] = $root_sitemap;
+        }
 
-        if (!$res['ok'] && $res['error'] === 'not_configured') {
-            // Đã báo ở bước sitemap phía trên; không lặp lại lỗi.
-        } elseif (!$res['ok']) {
-            $message .= "- Failed to fetch site URL: " . $res['error'] . "\n";
-            $errs[] = 'site_fetch_error';
-        } else {
-            $fetch = $res['data'];
+        if (empty($pages) && empty($sitemap_urls)) {
+            // check_broken_links() chưa chạy/lỗi: vẫn lấy được link sitemap bằng API riêng.
+            $res = est_maintenance_api_get('/api/check/sitemap', ['url' => $site_url, 'limit' => 1]);
 
-            // check GA code, Search Console verification
-            if (empty($fetch['error']) && (int) ($fetch['status'] ?? 0) === 200) {
-                // Further checks can be implemented here
-                $html = $fetch['data'] ?? '';
-
-                $checks = [
-                    'ga4' => [
-                        'label'   => 'Google Analytics 4',
-                        'pattern' => '/googletagmanager\.com\/gtag\/js/i',
-                    ],
-                    'gtm' => [
-                        'label'   => 'Google Tag Manager',
-                        'pattern' => '/googletagmanager\.com\/gtm\.js/i',
-                    ],
-                    'gsc' => [
-                        'label'   => 'Google Search Console',
-                        'pattern' => '/<meta\s+name=["\']google-site-verification["\']/i',
-                    ],
-                ];
-
-                $tracking_results = [];
-
-                foreach ($checks as $key => $check) {
-                    if (preg_match($check['pattern'], $html) != 1) continue;
-                    $tracking_results[$key] = [
-                        'label'  => $check['label'],
-                        'exists' => preg_match($check['pattern'], $html) === 1,
+            if (!$res['ok']) {
+                if ($res['error'] === 'not_configured') {
+                    return [
+                        'status'  => true,
+                        'message' => "- Maintenance API URL chưa được cấu hình (Settings), bỏ qua check sitemap/tracking.",
                     ];
                 }
 
+                return [
+                    'status'  => false,
+                    'message' => "- Không đọc được sitemap qua maintenance: {$res['error']}",
+                ];
+            }
 
-                /**
-                 * Check results
-                 * - If none found → warning
-                 * - If some found → list results
-                 */
-                if (empty($tracking_results)) {
-                    $message .= "- No tracking codes found on the site.\n";
-                } else {
-                    foreach ($tracking_results as $r) {
-                        if ($r['exists']) {
-                            $message .= "    {$r['label']} found\n";
-                        } else {
-                            // $message .= "    {$r['label']} NOT found\n";
-                            // $errs_seo[] = 'missing_' . strtolower(str_replace(' ', '_', $r['label']));
-                        }
-                    }
+            if (!empty($res['data']['url'])) {
+                $sitemap_urls[] = $res['data']['url'];
+            }
+        }
+
+        if (empty($sitemap_urls)) {
+            $lines[] = '- Sitemap: không tìm thấy';
+            $errs[] = 'sitemap_missing';
+        } else {
+            $lines[] = "- Sitemap: {$sitemap_urls[0]}";
+        }
+
+        // 2. Trang noindex / nofollow.
+        if (empty($pages)) {
+            $lines[] = '- Chưa có dữ liệu crawl nên chưa kiểm tra được noindex/nofollow (check broken links chưa chạy hoặc lỗi).';
+        } else {
+            $flagged = [];
+            foreach ($pages as $p) {
+                $indexing = $p['indexing'] ?? [];
+                $noindex  = ($indexing['status'] ?? '') === 'noindex';
+                $nofollow = ($indexing['following']['status'] ?? '') === 'nofollow';
+                if (!$noindex && !$nofollow) {
+                    continue;
+                }
+
+                $tags = [];
+                $reasons = [];
+                if ($noindex) {
+                    $tags[] = 'noindex';
+                    $reasons = array_merge($reasons, (array) ($indexing['reasons'] ?? []));
+                }
+                if ($nofollow) {
+                    $tags[] = 'nofollow';
+                    $reasons = array_merge($reasons, (array) ($indexing['following']['reasons'] ?? []));
+                }
+
+                $flagged[] = sprintf(
+                    '- %s → %s%s',
+                    $p['url'] ?? ($p['final_url'] ?? ''),
+                    implode(', ', $tags),
+                    empty($reasons) ? '' : ' (' . implode('; ', array_unique($reasons)) . ')'
+                );
+            }
+
+            if (empty($flagged)) {
+                $lines[] = '- Không có trang nào noindex/nofollow.';
+            } else {
+                $errs[] = 'noindex_nofollow_pages';
+                $lines[] = 'Trang noindex/nofollow (' . count($flagged) . '):';
+                $lines = array_merge($lines, array_slice($flagged, 0, 200));
+                if (count($flagged) > 200) {
+                    $lines[] = '- … và ' . (count($flagged) - 200) . ' trang khác (xem báo cáo đầy đủ trên maintenance).';
+                }
+            }
+        }
+
+        // 3. GTM / gtag trên trang chủ: chỉ báo khi có vấn đề.
+        $res = est_maintenance_api_get('/api/fetch', ['url' => $site_url]);
+
+        if (!$res['ok']) {
+            if ($res['error'] !== 'not_configured') {
+                $lines[] = "- Không đọc được HTML trang chủ để kiểm tra GTM/gtag: {$res['error']}";
+                $errs[] = 'site_fetch_error';
+            }
+        } else {
+            $fetch = $res['data'];
+
+            if (empty($fetch['error']) && (int) ($fetch['status'] ?? 0) === 200) {
+                $html = $fetch['data'] ?? '';
+
+                $has_gtm  = (bool) preg_match('/googletagmanager\.com\/gtm\.js/i', $html);
+                $has_gtag = (bool) preg_match('/googletagmanager\.com\/gtag\/js/i', $html);
+
+                if (!$has_gtm && !$has_gtag) {
+                    $lines[] = '- Chưa phát hiện GTM hoặc gtag trên trang chủ';
+                    $errs[] = 'no_gtm_gtag';
                 }
             } else {
-                $message .= "- Site URL is not accessible: " . $site_url;
+                $lines[] = '- Không truy cập được trang chủ để kiểm tra GTM/gtag: ' . $site_url;
                 $errs[] = 'site_not_accessible';
             }
         }
 
+        $message = implode("\n", $lines);
+        est_add_log('Check SEO & Analytics', empty($errs) ? 'success' : 'error', $message, 'seo_analytics');
+
         return [
-            'status'  => empty($errs) ? true : false,
+            'status'  => empty($errs),
             'message' => $message,
         ];
     }

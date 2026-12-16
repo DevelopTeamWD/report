@@ -54,6 +54,9 @@ class Plugins
                 <a href="<?php echo wp_nonce_url(admin_url('admin-post.php?action=est_install_plugins'), 'est_install_plugins'); ?>" class="button button-primary">
                     Install & Activate Plugins
                 </a>
+                <a href="<?php echo admin_url('tools.php?page=est-maintenance'); ?>" class="button" style="margin-left:8px;">
+                    Skip
+                </a>
             <?php else: ?>
                 <a href="<?php echo admin_url('tools.php?page=est-maintenance'); ?>" class="button button-primary">
                     Settings
@@ -75,14 +78,58 @@ class Plugins
     }
 
     /**
-     * 🔥 Required plugins list
+     * 🔥 Required plugins list. WP Mail SMTP chỉ được thêm vào danh sách khi site chưa có
+     * sẵn plugin SMTP nào khác đang hoạt động (xem has_configured_smtp_plugin()), để không đề
+     * xuất cài chồng 2 plugin SMTP lên nhau.
      */
     private function get_required_plugins()
     {
+        $plugins = [];
+
+        if (!$this->has_configured_smtp_plugin()) {
+            $plugins = ['wp-mail-smtp/wp_mail_smtp.php' => 'WP Mail SMTP'] + $plugins;
+        }
+
+        return $plugins;
+    }
+
+    /**
+     * Các plugin gửi mail/SMTP phổ biến khác ngoài WP Mail SMTP. Chỉ cần plugin đang active là
+     * coi như site đã có giải pháp SMTP riêng (không đọc sâu cấu hình nội bộ của từng plugin vì
+     * cấu trúc dữ liệu đó có thể đổi giữa các phiên bản và không phải API công khai).
+     *
+     * @return string[] plugin_file => tên hiển thị
+     */
+    private function get_other_smtp_plugins()
+    {
         return [
-            'wp-mail-smtp/wp_mail_smtp.php' => 'WP Mail SMTP',
-            'wordfence/wordfence.php'       => 'Wordfence Security',
+            'easy-wp-smtp/easy-wp-smtp.php'   => 'Easy WP SMTP',
+            'post-smtp/postman-smtp.php'      => 'Post SMTP',
+            'fluent-smtp/fluent-smtp.php'     => 'FluentSMTP',
+            'wp-smtp/wp-smtp.php'             => 'WP SMTP',
+            'smtp-mailer/smtp-mailer.php'     => 'SMTP Mailer',
+            'mailgun/mailgun.php'             => 'Mailgun for WordPress',
+            'sendgrid-email-delivery-simplified/wpsendgrid.php' => 'SendGrid',
+            'wp-ses/wp-ses.php'               => 'WP Offload SES',
         ];
+    }
+
+    /**
+     * Site đã có plugin SMTP nào khác (không phải WP Mail SMTP) đang active chưa.
+     */
+    public function has_configured_smtp_plugin()
+    {
+        if (!function_exists('is_plugin_active')) {
+            include_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+
+        foreach ($this->get_other_smtp_plugins() as $plugin_file => $name) {
+            if (is_plugin_active($plugin_file)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
